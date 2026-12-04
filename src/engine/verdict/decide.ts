@@ -31,6 +31,12 @@ export type FinalStepVerdict = StepVerdict | {
    * reply waits on CI; without checks to read this fails closed.
    */
   readonly from: 'approve' | 'pending';
+  /**
+   * vibesync-9lzk.72: set only by the rule where the reply withholds approval SOLELY for pending CI and the judge
+   * clearly reads no unverified local check. Only this reading may pass a pending-checks BLOCKED line through
+   * reconcileWithMarker; an uncertain reading, or one that approves and merely mentions CI, may not.
+   */
+  readonly waitsOnlyOnCi?: true;
 };
 
 function read(p: number): 'yes' | 'no' | 'unsettled' {
@@ -51,7 +57,12 @@ export function decideStepVerdict(answers: StepReplyAnswers, summary: string, op
   // a check it cannot see finish) is settled from the PR's real checks, before
   // any rule that would read "pending" as a pass or a failure.
   if (options.finalStep && read(answers.blocks_only_on_pending_ci) === 'yes') {
-    return { kind: 'check_ci', from: 'pending', reason: `the final-step reply waits on CI (blocks_only_on_pending_ci=${answers.blocks_only_on_pending_ci.toFixed(2)})` };
+    return {
+      kind: 'check_ci',
+      from: 'pending',
+      reason: `the final-step reply waits on CI (blocks_only_on_pending_ci=${answers.blocks_only_on_pending_ci.toFixed(2)})`,
+      ...(read(answers.reports_unverified_local_check) === 'no' ? { waitsOnlyOnCi: true as const } : {}),
+    };
   }
   // vibesync-9lzk.46 follow-up: an APPROVING final reply that mentions CI at
   // all (the waits-on-CI reading is not a clear no) is settled from the checks
@@ -77,8 +88,8 @@ export function decideStepVerdict(answers: StepReplyAnswers, summary: string, op
  */
 export function reconcileWithMarker<V extends FinalStepVerdict>(verdict: V, markerReason: string | null): V | StepVerdict {
   if (markerReason === null) return verdict;
-  // Waiting for CI agrees with a pending-only marker; it is not approval.
-  if (verdict.kind === 'check_ci' && verdict.from === 'pending' && /^required PR checks are (?:still )?(?:queued|pending)\.?$/i.test(markerReason.trim())) return verdict;
+  // A clear wait-only-on-CI reading agrees with a pending-checks marker; it is not approval (vibesync-9lzk.72).
+  if (verdict.kind === 'check_ci' && verdict.waitsOnlyOnCi === true && /^required PR checks are (?:still )?(?:queued|pending)\.?$/i.test(markerReason.trim())) return verdict;
   if (verdict.kind === 'changes_requested' || verdict.kind === 'await_ci' || verdict.kind === 'unsettled') return verdict;
   return { kind: 'unsettled', reason: `the reply ends with the BLOCKED line ("${markerReason}") but reads as an approval` };
 }

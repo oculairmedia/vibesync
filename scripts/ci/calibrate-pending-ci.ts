@@ -17,7 +17,7 @@ if (process.argv.includes('--live')) {
     for (let sample = 1; sample <= 5; sample++) {
       const { answers, model } = await judge.judge({ role: 'tester', reply });
       const verdict = reconcileWithMarker(decideStepVerdict(answers, reason, { finalStep: true }), reason);
-      const pass = pendingOnly ? verdict.kind === 'check_ci' && verdict.from === 'pending'
+      const pass = pendingOnly ? verdict.kind === 'check_ci' && verdict.waitsOnlyOnCi === true
         : verdict.kind === 'unsettled' || verdict.kind === 'changes_requested';
       console.log(JSON.stringify({ label, sample, model, answers, verdict: verdict.kind, pass }));
       if (!pass) process.exitCode = 1;

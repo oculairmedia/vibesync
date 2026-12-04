@@ -39,11 +39,24 @@ it('an unfinished local gate still fails closed, even with the pending-CI marker
   expect(reconcileWithMarker(unfinished, 'required PR checks are queued').kind).toBe('unsettled');
 });
 
-it('an APPROVING reading with the pending-checks line is not passed through: it would keep the approval without a PR', () => {
-  // check_ci from 'approve' keeps the approval when no PR checks can be read; from 'pending' fails closed. A reply that
-  // ends BLOCKED must never reach the path that can complete without CI.
-  const approving = { kind: 'check_ci', from: 'approve', reason: 'the final-step reply approves' } as const;
-  expect(reconcileWithMarker(approving, 'required PR checks are queued').kind).toBe('unsettled');
+const reason = 'required PR checks are queued';
+const routeAnswers = (a: StepReplyAnswers) => reconcileWithMarker(decideStepVerdict(a, reason, { finalStep: true }), reason);
+
+// Outside reviews of 5095176 (GPT and DeepSeek, 2026-12-04): each of these reached check_ci/pending and passed the
+// marker, so green CI could approve it. Each must fail closed.
+it.each([
+  ['GPT-1/DS-1: local check still running, judge uncertain (0.5)', { asks_change: 0.95, blocks_only_on_pending_ci: 0.96, reports_all_gates_passed: 0.05, reports_unverified_local_check: 0.5 }],
+  ['DS-1: local gate unfinished, pending-only 0.90, local 0.50', { asks_change: 0.95, blocks_only_on_pending_ci: 0.9, reports_all_gates_passed: 0.1, reports_unverified_local_check: 0.5 }],
+  ['GPT-2: local failure read as no change, pending-only uncertain', { asks_change: 0.2, blocks_only_on_pending_ci: 0.5, reports_all_gates_passed: 0.02, reports_unverified_local_check: 0.02 }],
+  ['DS-2: approves and merely mentions CI (rule 3, from pending)', { asks_change: 0.1, blocks_only_on_pending_ci: 0.5, reports_all_gates_passed: 0.5, reports_unverified_local_check: 0.1 }],
+] as const)('%s: a BLOCKED pending-checks line stays blocked', (_name, answers) => {
+  expect(routeAnswers(answers).kind).toBe('unsettled');
+});
+
+it('an approval-side check_ci with the pending-checks line is not passed through (it can complete without CI)', () => {
+  const approving = decideStepVerdict({ asks_change: 0.02, blocks_only_on_pending_ci: 0.05, reports_all_gates_passed: 0.9, reports_unverified_local_check: 0.02 }, reason, { finalStep: true });
+  expect(approving).toMatchObject({ kind: 'check_ci', from: 'approve' });
+  expect(reconcileWithMarker(approving, reason).kind).toBe('unsettled');
 });
 
 it('only the exact pending-checks reason passes: a reason that merely mentions CI does not', () => {
