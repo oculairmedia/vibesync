@@ -78,13 +78,13 @@ function scriptedReader(sequence: ReadonlyArray<Record<string, CheckState>>): Pr
 }
 const all = (s: CheckState): Record<string, CheckState> => Object.fromEntries(FAST.map((n) => [n, s]));
 
-function harness(testerAnswers: Record<string, number>, reader: PrChecksReader | null, coderText = `opened ${PR}`) {
+function harness(testerAnswers: Record<string, number>, reader: PrChecksReader | null, coderText = `opened ${PR}`, testerText = 'tester report') {
   const store = new InMemoryDoltClient();
   const bus = new EventBus({ noPersist: true });
   const events: Event[] = [];
   bus.subscribe((e) => events.push(e));
   const judge: StepReplyJudge = { async judge() { return { answers: testerAnswers as never, model: 'jev-1.14.0', inputTokens: 300 }; } };
-  const provider = newFakeProvider({ kind: 'fake', script: (spec: SessionSpec) => reply(spec.role === 'coder' ? coderText : 'tester report') });
+  const provider = newFakeProvider({ kind: 'fake', script: (spec: SessionSpec) => reply(spec.role === 'coder' ? coderText : testerText) });
   const dispatcher = newDriven(store, {
     idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: bus, stepJudge: judge,
     ...(reader ? { prChecks: { reader, names: FAST, pollMs: 1, maxWaitMs: 50 } } : {}),
@@ -92,6 +92,42 @@ function harness(testerAnswers: Record<string, number>, reader: PrChecksReader |
   return { dispatcher, events };
 }
 const run = (h: ReturnType<typeof harness>) => h.dispatcher.run({ formula, pack: pack(), input: 'go', motivatingBeadId: 'work-1' });
+
+describe('a tester BLOCKED only on queued PR checks reads the checks (vibesync-9lzk.72)', () => {
+  // Real median scores for one of the four dogfood replies (2026-12-04 calibration, revised criteria).
+  const pendingOnly = { asks_change: 0.96, blocks_only_on_pending_ci: 0.96, reports_all_gates_passed: 0.03, reports_unverified_local_check: 0.04 };
+  const blocked = 'Local gates passed: type checks, boot check, lint, full suite 1,692 passed / 0 failed.\nSTEP OUTCOME: BLOCKED - required PR checks are queued';
+
+  it('completes once the queued checks go green', async () => {
+    const reader = scriptedReader([all('pending'), all('pass')]);
+    const h = harness(pendingOnly, reader, `opened ${PR}`, blocked);
+    await expect(run(h)).resolves.toBeDefined();
+    expect(reader.reads).toBe(2);
+    expect(h.events.find((e) => e.kind === 'dispatcher/step.ci_checks')?.payload).toMatchObject({ outcome: 'green', prUrl: PR });
+  });
+
+  it('a check that then fails is a change request, never an approval', async () => {
+    const h = harness(pendingOnly, scriptedReader([{ typecheck: 'pass', boot: 'pass', 'test (20.x)': 'fail' }]), `opened ${PR}`, blocked);
+    const thrown = await run(h).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaEscalationError);
+    expect(String((thrown as Error).message)).toContain('test (20.x)');
+  });
+
+  it('checks still queued at the wait cap fail closed', async () => {
+    const h = harness(pendingOnly, scriptedReader([all('pending')]), `opened ${PR}`, blocked);
+    const thrown = await run(h).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaEscalationError);
+    expect(String((thrown as Error).message)).toContain('still pending');
+  });
+
+  it('an uncertain local-check reading with the same line is NOT read from CI: it fails closed without asking', async () => {
+    const reader = scriptedReader([all('pass')]);
+    const h = harness({ ...pendingOnly, reports_unverified_local_check: 0.5 }, reader, `opened ${PR}`, blocked);
+    const thrown = await run(h).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaEscalationError);
+    expect(reader.reads).toBe(0);
+  });
+});
 
 describe('final step CI from the PR checks (vibesync-9lzk.46)', () => {
   it('REGRESSION (devj): "INCONCLUSIVE, test (20.x) still pending" waits for the checks and completes when they go green', async () => {
