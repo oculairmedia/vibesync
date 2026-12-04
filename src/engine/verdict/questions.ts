@@ -40,8 +40,8 @@ export const STEP_REPLY_QUESTIONS = {
     type: 'noul',
     instructions: 'Is the ONLY reason `reply` withholds approval that a CI check is still running or queued?',
     criteria: {
-      true: 'every concern the reply raises is that a CI check has not finished yet; it reports nothing failed and no code problem',
-      false: 'the reply raises a code or test problem, reports a failed check, or approves outright',
+      true: 'all local checks are complete and the only outstanding item is an external CI check that has not finished. A mutation probe that failed as expected is a successful local check, not a blocker.',
+      false: 'a real code problem, unexpected test failure, or unfinished local check still needs attention, even if CI is also queued; or the reply approves outright',
     },
   },
   reports_all_gates_passed: {

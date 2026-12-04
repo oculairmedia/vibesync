@@ -77,6 +77,8 @@ export function decideStepVerdict(answers: StepReplyAnswers, summary: string, op
  */
 export function reconcileWithMarker<V extends FinalStepVerdict>(verdict: V, markerReason: string | null): V | StepVerdict {
   if (markerReason === null) return verdict;
+  // Waiting for CI agrees with a pending-only marker; it is not approval.
+  if (verdict.kind === 'check_ci' && verdict.from === 'pending' && /^required PR checks are (?:still )?(?:queued|pending)\.?$/i.test(markerReason.trim())) return verdict;
   if (verdict.kind === 'changes_requested' || verdict.kind === 'await_ci' || verdict.kind === 'unsettled') return verdict;
   return { kind: 'unsettled', reason: `the reply ends with the BLOCKED line ("${markerReason}") but reads as an approval` };
 }

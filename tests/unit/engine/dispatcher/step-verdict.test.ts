@@ -84,6 +84,18 @@ function harness(reviews: string[], tester = 'PASS: all gates green', judge: Ste
 }
 
 describe('step verdicts from the decision model (vibesync-9lzk.39)', () => {
+  it('routes a pending-only tester marker to CI and fails closed without a PR', async () => {
+    const reason = 'required PR checks are queued';
+    const h = harness([ROUND4_NIT_REVIEW], `Local gates passed.\n${BLOCKED_MARKER} - ${reason}`, {
+      async judge({ role }) {
+        return { answers: role === 'tester' ? { ...clean, asks_change: 0.95, blocks_only_on_pending_ci: 0.96 } : clean, model: 'fake', inputTokens: 1 };
+      },
+    });
+    const error = await h.dispatcher.run({ formula: looping, pack: pack(), input: 'go', motivatingBeadId: 'w' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(FormulaDispatchError);
+    expect(h.events.find((e) => e.kind === 'dispatcher/step.verdict' && e.payload?.['stepName'] === 'tester')?.payload).toMatchObject({ verdict: 'check_ci', marker: true });
+    expect(String(error)).toContain('no PR URL');
+  });
   it('REGRESSION (round 10): a CHANGES-REQUESTED reply with NO marker line loops back to the coder', async () => {
     const h = harness([ROUND10_REVIEW, ROUND4_NIT_REVIEW]);
     await expect(h.dispatcher.run({ formula: looping, pack: pack(), input: 'go', motivatingBeadId: 'w' })).resolves.toBeDefined();

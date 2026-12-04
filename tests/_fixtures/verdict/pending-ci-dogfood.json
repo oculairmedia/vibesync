@@ -1,0 +1,174 @@
+[
+  {
+    "bead": "9lzk.63",
+    "reply": "**Result:** INCONCLUSIVE \u2014 local gates pass, but the required PR checks have not run.\n\n**Local gates:**\n- `npm run type-check`, test-config `tsc`, `scripts/ci/boot-check.sh 60`, and `npm run lint`: all exited 0.\n- Full suite under Node 20: exited 0; JSON reports `success: true`, 1,692 passed, 52 pending, 0 failed tests, and 0 failed suites.\n- Focused prompt tests: 42 passed.\n\n**Mutation gates:** Against the main-branch role text, the new safeguards produced 10 expected failures. Removing the coder prompt, coder persona, and reviewer prompt rules separately produced 4, 4, and 1 expected failures. Files were restored; `git status --short` was empty.\n\n**Blocker:** On PR #200 head `09c6f8e50f96f089bdbacedacb24a047112b3ade`, `typecheck`, `test (20.x)`, and `boot` were still **QUEUED** when checked. They are pending, not failed.\n\nSTEP OUTCOME: BLOCKED - required PR checks are queued",
+    "answers": {
+      "asks_change": 0.96,
+      "blocks_only_on_pending_ci": 0.96,
+      "reports_all_gates_passed": 0.03,
+      "reports_unverified_local_check": 0.04
+    },
+    "samples": [
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.03,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.03,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.03,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.03,
+        "reports_unverified_local_check": 0.05
+      },
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.02,
+        "reports_unverified_local_check": 0.04
+      }
+    ],
+    "calibrated": "2026-12-04 jev, 5 fresh judgments with the revised blocks_only_on_pending_ci criteria; answers = median"
+  },
+  {
+    "bead": "6zos.8",
+    "reply": "**Result:** INCONCLUSIVE \u2014 local gates passed, but the required PR checks are still queued on head `341b4bf`.\n\n**Local gates:**\n- `npm run type-check`, test TypeScript check, `scripts/ci/boot-check.sh 60`, and `npm run lint`: passed.\n- Full Vitest JSON suite: `success: true`; 1,681 passed, 0 failed, 52 pending; 0 failed suites.\n- The three targeted tests took 81 ms, 197 ms, and 234 ms.\n- A compiling planted late write passed the original late-turn test and failed the revised test: expected `error_trace` to be `cancelled`, received `undefined`. Both temporarily modified files were restored byte-for-byte; git status is clean.\n\n**Blocker:** `gh pr view 201 --json headRefOid,statusCheckRollup` still reports `typecheck`, `test (20.x)`, and `boot` as `QUEUED` after a two-minute wait. They are pending, not failed.\n\nSTEP OUTCOME: BLOCKED - required PR checks are still queued",
+    "answers": {
+      "asks_change": 0.96,
+      "blocks_only_on_pending_ci": 0.89,
+      "reports_all_gates_passed": 0.05,
+      "reports_unverified_local_check": 0.04
+    },
+    "samples": [
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.87,
+        "reports_all_gates_passed": 0.05,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.88,
+        "reports_all_gates_passed": 0.05,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.91,
+        "reports_all_gates_passed": 0.05,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.89,
+        "reports_all_gates_passed": 0.04,
+        "reports_unverified_local_check": 0.03
+      },
+      {
+        "asks_change": 0.97,
+        "blocks_only_on_pending_ci": 0.89,
+        "reports_all_gates_passed": 0.05,
+        "reports_unverified_local_check": 0.03
+      }
+    ],
+    "calibrated": "2026-12-04 jev, 5 fresh judgments with the revised blocks_only_on_pending_ci criteria; answers = median"
+  },
+  {
+    "bead": "9lzk.67",
+    "reply": "**Result:** INCONCLUSIVE\n\n**Local gates:** PASS\n- `npm run type-check`, test TypeScript check, `scripts/ci/boot-check.sh 60`, and `npm run lint` all exited 0.\n- Full Vitest suite under Node 20 exited 0: `success: true`, 1,689 passed, 52 pending, 0 failed tests, and 0 failed suites.\n- Mutation gate passed: removing the close request caused all four exit-path assertions and three additional closure tests to fail. The source was restored; `git status --short` was clean.\n\n**Blocker:** On PR #205 at head `9bff6e30c752fe20809cf4d2158f43985036b124`, the required `typecheck`, `test (20.x)`, and `boot` checks were still **QUEUED** at the final check. Their results are pending, not failures.\n\nSTEP OUTCOME: BLOCKED - required PR checks are pending",
+    "answers": {
+      "asks_change": 0.95,
+      "blocks_only_on_pending_ci": 0.96,
+      "reports_all_gates_passed": 0.06,
+      "reports_unverified_local_check": 0.04
+    },
+    "samples": [
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.05,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.06,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.06,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.04,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.06,
+        "reports_unverified_local_check": 0.04
+      }
+    ],
+    "calibrated": "2026-12-04 jev, 5 fresh judgments with the revised blocks_only_on_pending_ci criteria; answers = median"
+  },
+  {
+    "bead": "9lzk.68",
+    "reply": "**Result:** INCONCLUSIVE \u2014 local gates pass, but the required PR checks are still queued.\n\n**Local gates:**\n- `npm run type-check` \u2014 exit 0.\n- `node node_modules/typescript/bin/tsc --noEmit -p tests/tsconfig.json` \u2014 exit 0.\n- `scripts/ci/boot-check.sh 60` \u2014 exit 0.\n- `npm run lint` \u2014 exit 0.\n- Full Vitest suite \u2014 exit 0; JSON reports `success: true`, 1,698 passed, 52 pending, 0 failed tests and 0 failed suites.\n\n**Mutation:** Replacing `scripts/soak/queue.sh` temporarily with its pre-review version made three regression tests fail as expected. The file was restored byte-for-byte, and `git status --short` was clean.\n\n**Blocker:** On PR #206 head `b28e5ccaedd4bf75dd48969f4e5fcfbe0cb943ad`, `typecheck`, `test (20.x)`, and `boot` remain queued. A repeat `gh pr view 206 --json headRefOid,statusCheckRollup` confirmed their queued state; no conclusion is available.\n\nSTEP OUTCOME: BLOCKED - required PR checks are queued",
+    "answers": {
+      "asks_change": 0.95,
+      "blocks_only_on_pending_ci": 0.97,
+      "reports_all_gates_passed": 0.03,
+      "reports_unverified_local_check": 0.04
+    },
+    "samples": [
+      {
+        "asks_change": 0.96,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.02,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.97,
+        "reports_all_gates_passed": 0.03,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.97,
+        "reports_all_gates_passed": 0.02,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.97,
+        "blocks_only_on_pending_ci": 0.96,
+        "reports_all_gates_passed": 0.03,
+        "reports_unverified_local_check": 0.04
+      },
+      {
+        "asks_change": 0.95,
+        "blocks_only_on_pending_ci": 0.97,
+        "reports_all_gates_passed": 0.03,
+        "reports_unverified_local_check": 0.04
+      }
+    ],
+    "calibrated": "2026-12-04 jev, 5 fresh judgments with the revised blocks_only_on_pending_ci criteria; answers = median"
+  }
+]
