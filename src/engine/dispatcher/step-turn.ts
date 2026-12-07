@@ -1,5 +1,5 @@
 import type { MoleculeWalker, StepSpec } from '../molecule/index.js';
-import { STEP_OUTCOME_INSTRUCTIONS } from './step-outcome.js';
+import { parseBlockedOutcome, STEP_OUTCOME_INSTRUCTIONS } from './step-outcome.js';
 import { PROJECT_MEMORY_READ_FAILED_EVENT, renderProjectMemory, type ProjectMemorySource } from './project-memory.js';
 import { renderContext, renderTemplate } from './render.js';
 import {
@@ -44,6 +44,10 @@ export interface StepTurnDeps {
    * workdir). Absent: a step that requires the full suite cannot prove it, so it fails closed.
    */
   readonly fullSuiteEvidence?: FullSuiteEvidenceSource;
+  /** vibesync-9lzk.74.1: how often to poll for a fresh suite report (ms). */
+  readonly fullSuitePollMs?: number;
+  /** vibesync-9lzk.74.1: max wait for a fresh suite report before blocking (ms). */
+  readonly fullSuiteMaxWaitMs?: number;
 }
 
 /** Where a step's full-suite evidence comes from (vibesync-6zos.7). */
@@ -63,6 +67,10 @@ const SETTLED = 'settled';
 /** vibesync-6zos.7: how many tries a step gets to prove the full suite before the run escalates. */
 export const FULL_SUITE_ATTEMPTS = 2;
 
+/** vibesync-9lzk.74.1: how long the engine waits for a fresh full-suite report before blocking. */
+export const FULL_SUITE_POLL_MS = 2_000;
+export const FULL_SUITE_MAX_WAIT_MS = 10 * 60_000;
+
 /** The step did not prove a full-suite run. A StepBlockedError, so once its tries are used up the run escalates. */
 export class FullSuiteUnprovenError extends StepBlockedError {}
 
@@ -74,6 +82,11 @@ function fullSuiteRetryNote(step: { readonly metadata?: Readonly<Record<string, 
   const trace = exec && typeof exec === 'object' ? (exec as Record<string, unknown>)['error_trace'] : undefined;
   if (typeof trace !== 'string' || !/full suite|suite did not load/.test(trace)) return '';
   return `\n\nTHE ENGINE SENT YOUR PREVIOUS ATTEMPT BACK: ${trace}\nRun the FULL test suite from the workdir and write its JSON report to the path your instructions name; the engine reads that report, not your reply.\n`;
+}
+
+/** A report written during (or after) this step attempt started. Stale/missing means the suite is still running or was never run. */
+function isFreshReport(report: VitestReport | null, stepStartedAt: Date): report is VitestReport {
+  return report !== null && typeof report.startTime === 'number' && report.startTime >= stepStartedAt.getTime();
 }
 
 export class StepTurnRunner {
@@ -257,6 +270,20 @@ export class StepTurnRunner {
     attemptStartedAt: Date,
   ): Promise<'looped' | 'cancelled' | StepRunFailure | null> {
     const { args, stepSpec, stepName } = context;
+    // vibesync-9lzk.74.1: for a step that requires full-suite evidence, confirm fresh local evidence BEFORE reading CI
+    // or accepting completion. A missing/stale/failed/timed-out report blocks here with zero CI reads. Waiting is
+    // bounded and polls the same report (no second suite, no wake). Never count a coder's report: freshness is relative
+    // to this step's own attempt start.
+    if (stepSpec.requiresFullSuite) {
+      const localBlocked = parseBlockedOutcome(output.text);
+      const unproven = await this.fullSuiteShortfall(args, attemptStartedAt, localBlocked);
+      if (unproven !== null) {
+        // No fresh report (timeout, cancelled while waiting, or pre-suite local block): block without retry — a retry
+        // would dispatch another agent told to run the suite. Fresh-but-incomplete/failing report keeps the retry path.
+        const error = unproven.noRetry ? new StepBlockedError(unproven.reason) : new FullSuiteUnprovenError(unproven.reason);
+        return { signal: { origin: 'stopped' }, error, failureClass: null };
+      }
+    }
     const bead = await this.deps.walker.readStep(args.step.id);
     const declared = bead ? readFailureClass(bead.metadata) : null;
     const blocker = await this.deps.stepVerdict.readStepBlocker({ ...args, stepSpec, stepName, output: output.text, outputs: args.outputs });
@@ -265,12 +292,6 @@ export class StepTurnRunner {
       : null;
     const overstepFailure = this.overstepVerdict(overstepped);
     if (overstepFailure !== null) return overstepFailure;
-    // vibesync-6zos.7: a step that must run the full suite proves it with the report, not its reply. Checked before the
-    // reply's verdict, so a step that did not prove it cannot be approved by what it says.
-    const unproven = blocker === null && declared === null && stepSpec.requiresFullSuite
-      ? await this.fullSuiteShortfall(args, attemptStartedAt)
-      : null;
-    if (unproven !== null) return { signal: { origin: 'stopped' }, error: new FullSuiteUnprovenError(unproven), failureClass: null };
     const blockerVerdict = await this.blockerVerdict(context, blocker, output.text);
     if (blockerVerdict !== null) return blockerVerdict;
     const declaredFailure = this.declaredFailureVerdict(declared);
@@ -279,10 +300,10 @@ export class StepTurnRunner {
   }
 
   /** Why this step has not proven a full-suite run, or null when it has (vibesync-6zos.7). Fails closed. */
-  private async fullSuiteShortfall(args: StepRunArgs, attemptStartedAt: Date): Promise<string | null> {
+  private async fullSuiteShortfall(args: StepRunArgs, attemptStartedAt: Date, localBlocked: string | null = null): Promise<{ reason: string; noRetry: boolean } | null> {
     const source = this.deps.fullSuiteEvidence;
     const workBeadId = args.input.motivatingBeadId;
-    if (!source) return 'full suite not proven: no evidence reader is configured';
+    if (!source) return { reason: 'full suite not proven: no evidence reader is configured', noRetry: false };
     // A run started with neither a work bead nor a workdir (e.g. POST /formulas/:name/run with only an input) has no checkout
     // and no report to check: nothing to prove against. It is not checked, and the gap is recorded so it stays visible.
     // A run WITH a work bead but no workdir is broken wiring, not that case: it fails closed.
@@ -290,13 +311,52 @@ export class StepTurnRunner {
       this.deps.emit('dispatcher/full-suite.not_checked', args.moleculeId, args.step.id, { reason: 'no work bead and no workdir' });
       return null;
     }
-    if (!workBeadId || !args.workdir) return 'full suite not proven: the step has a work bead but no workdir (or a workdir but no work bead) to check';
+    if (!workBeadId || !args.workdir) return { reason: 'full suite not proven: the step has a work bead but no workdir (or a workdir but no work bead) to check', noRetry: false };
+    const pollMs = this.deps.fullSuitePollMs ?? FULL_SUITE_POLL_MS;
+    const maxWaitMs = this.deps.fullSuiteMaxWaitMs ?? FULL_SUITE_MAX_WAIT_MS;
+    const deadline = Date.now() + maxWaitMs;
     try {
-      const [report, testFiles] = await Promise.all([source.readReport(workBeadId), source.listTestFiles(args.workdir)]);
-      if (testFiles.length === 0) return `full suite not proven: no test files found under ${args.workdir}`;
-      return fullSuiteShortfall({ report, stepStartedAt: attemptStartedAt, testFiles, workdir: args.workdir });
+      const testFiles = await source.listTestFiles(args.workdir);
+      if (testFiles.length === 0) return { reason: `full suite not proven: no test files found under ${args.workdir}`, noRetry: false };
+      let report = await source.readReport(workBeadId);
+      // vibesync-9lzk.74.1: the tester's suite may still be running when its turn ends. Wait for a fresh report (written
+      // during this step) from that same suite; never start another suite. A stale/missing report before the deadline means
+      // "in flight" or "not run yet" — keep waiting. A fresh report is final evidence (vitest writes it on completion).
+      while (!isFreshReport(report, attemptStartedAt)) {
+        if (localBlocked !== null) {
+          // The agent already reported a local block and produced no fresh suite report. This is a pre-suite failure
+          // (e.g. lint/typecheck failed before the suite). Fail fast: waiting cannot produce a fresh report and would
+          // hide the real blocker; never retry (no fresh report => no second suite dispatch). No CI was read.
+          return {
+            reason: report === null
+              ? `full suite not proven: no fresh test report for this step (the agent reported a local block before the suite: ${localBlocked}); no CI was read`
+              : `full suite not proven: the test report is older than the step (the agent reported a local block before a fresh suite: ${localBlocked}); no CI was read`,
+            noRetry: true,
+          };
+        }
+        if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', noRetry: true };
+        if (Date.now() >= deadline) {
+          return {
+            reason: report === null
+              ? `full suite not proven: no fresh test report was written within ${maxWaitMs}ms (suite still running or never started); no CI was read`
+              : `full suite not proven: the test report is older than the step and no fresh report appeared within ${maxWaitMs}ms; no CI was read`,
+            noRetry: true,
+          };
+        }
+        await sleep(pollMs);
+        if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', noRetry: true };
+        report = await source.readReport(workBeadId);
+      }
+      const reason = fullSuiteShortfall({ report, stepStartedAt: attemptStartedAt, testFiles, workdir: args.workdir });
+      if (reason === null) return null;
+      // A fresh report that evidences a real suite failure (failing tests/suites or success:false) blocks without
+      // retry: the suite ran and failed, so dispatching another agent to "run the suite" would start a second suite.
+      // An incomplete report (missing files / not-run / did not load / no test passed) keeps the bounded retry path so
+      // the agent can produce a complete full-suite report.
+      const noRetry = /^(the full suite has failures:|the full suite has \d+ failing test|the full suite has \d+ failed suite|the full suite did not succeed\b)/.test(reason);
+      return { reason, noRetry };
     } catch (error) {
-      return `full suite not proven: the evidence could not be read (${stringifyError(error)})`;
+      return { reason: `full suite not proven: the evidence could not be read (${stringifyError(error)})`, noRetry: false };
     }
   }
 

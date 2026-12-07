@@ -18,6 +18,7 @@ import type { SessionEvent } from '../../../../src/engine/runtime/index.js';
 import { newFakeProvider } from '../../../_fixtures/fake-provider.js';
 import { newDriven } from '../../../_fixtures/step-driver.js';
 import { InMemoryDoltClient } from '../../../_fixtures/in-memory-dolt-client.js';
+import type { StepReplyJudge } from '../../../../src/engine/verdict/index.js';
 
 const BEAD = 'vibesync-x.1';
 const FILES = ['tests/unit/a.test.ts', 'tests/unit/config.test.ts', 'tests/integration/opt-in.test.ts'];
@@ -33,7 +34,7 @@ function pack(): Pack {
   const root = mkdtempSync(join(tmpdir(), 'vibesync-full-suite-'));
   mkdirSync(join(root, 'prompts'));
   writeFileSync(join(root, 'prompts', 'p.md'), 'Do ${input}');
-  return { manifest: { name: 'p', version: '1' }, root, scope: 'project', roles: [{ name: 'coder', memoryBlocks: [] }], formulas: [] };
+  return { manifest: { name: 'p', version: '1' }, root, scope: 'project', roles: [{ name: 'coder', memoryBlocks: [] }, { name: 'tester', memoryBlocks: [] }], formulas: [] };
 }
 
 const coderOnly = (requiresFullSuite: boolean): Formula => ({
@@ -45,7 +46,7 @@ const entry = (file: string, tests: Array<{ status: string; fullName?: string }>
 /** A report written "now": during the step. */
 const reportOf = (files: Array<ReturnType<typeof entry>>, failed = 0): (() => VitestReport) => () => ({ startTime: Date.now(), numFailedTests: failed, testResults: files });
 
-function harness(report: () => VitestReport | null, requiresFullSuite = true, opts: { readThrows?: boolean } = {}) {
+function harness(report: () => VitestReport | null, requiresFullSuite = true, opts: { readThrows?: boolean; pollMs?: number; maxWaitMs?: number } = {}) {
   const store = new InMemoryDoltClient();
   const provider = newFakeProvider({ kind: 'fake', script: () => reply('Done. Ran the tests, all green. STEP OUTCOME: DONE') });
   const reads: string[] = [];
@@ -54,6 +55,8 @@ function harness(report: () => VitestReport | null, requiresFullSuite = true, op
   bus.subscribe((e) => events.push(e.kind));
   const dispatcher = newDriven(store, {
     idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: bus,
+    ...(opts.pollMs !== undefined ? { fullSuitePollMs: opts.pollMs } : {}),
+    ...(opts.maxWaitMs !== undefined ? { fullSuiteMaxWaitMs: opts.maxWaitMs } : {}),
     fullSuiteEvidence: {
       // The coder writes its report DURING its turn; read it lazily so its startTime falls inside the step.
       async readReport(bead) { reads.push(bead); if (opts.readThrows) throw new Error('EACCES: permission denied'); return report(); },
@@ -67,10 +70,15 @@ function harness(report: () => VitestReport | null, requiresFullSuite = true, op
   return { store, run, reads, events };
 }
 
-async function stepTrace(store: InMemoryDoltClient, err: unknown): Promise<string> {
+async function stepTrace(store: InMemoryDoltClient, err: unknown, stepName?: string): Promise<string> {
   const id = (err as FormulaDispatchError).moleculeId;
-  const step = await store.getBead(`${id}-coder`);
-  return String((step?.metadata?.['exec'] as Record<string, unknown> | undefined)?.['error_trace'] ?? '');
+  const names = stepName ? [stepName] : ['coder', 'tester', 'reviewer'];
+  for (const name of names) {
+    const step = await store.getBead(`${id}-${name}`);
+    const trace = (step?.metadata?.['exec'] as Record<string, unknown> | undefined)?.['error_trace'];
+    if (typeof trace === 'string' && trace) return trace;
+  }
+  return '';
 }
 
 describe('requires_full_suite steps (vibesync-6zos.7)', () => {
@@ -103,20 +111,29 @@ describe('requires_full_suite steps (vibesync-6zos.7)', () => {
   });
 
   it('a report from before the step (a previous run) does not count', async () => {
+    // vibesync-9lzk.74.1: a stale coder report is never counted. The engine waits boundedly for a fresh report (the
+    // suite may still be running) then blocks with diagnostics and zero CI reads. Premise changed: immediate rejection
+    // -> bounded wait then timeout; the "older than the step" diagnostic is preserved.
     const stale = () => ({ ...reportOf([
       entry('tests/unit/a.test.ts', [{ status: 'passed' }]),
       entry('tests/unit/config.test.ts', [{ status: 'passed' }]),
       entry('tests/integration/opt-in.test.ts', [{ status: 'skipped' }]),
     ])(), startTime: Date.now() - 3_600_000 });
-    const h = harness(stale);
+    const h = harness(stale, true, { pollMs: 10, maxWaitMs: 60 });
     const thrown = await h.run().catch((e: unknown) => e);
-    expect(await stepTrace(h.store, thrown)).toMatch(/older than the step/);
+    const trace = await stepTrace(h.store, thrown);
+    expect(trace).toMatch(/older than the step/);
+    expect(trace).toMatch(/no CI was read/);
   });
 
   it('no report at all fails closed', async () => {
-    const h = harness(() => null);
+    // vibesync-9lzk.74.1: a missing report now waits boundedly (the suite may still be running) then blocks with
+    // diagnostics and zero CI reads. Premise changed: immediate "no report" -> bounded wait then timeout; still fails closed.
+    const h = harness(() => null, true, { pollMs: 10, maxWaitMs: 60 });
     const thrown = await h.run().catch((e: unknown) => e);
-    expect(await stepTrace(h.store, thrown)).toMatch(/no test report was written/);
+    const trace = await stepTrace(h.store, thrown);
+    expect(trace).toMatch(/no fresh test report was written within/);
+    expect(trace).toMatch(/no CI was read/);
   });
 
   it('a step without the setting is not checked', async () => {
@@ -179,3 +196,202 @@ describe('requires_full_suite steps (vibesync-6zos.7)', () => {
   });
 });
 
+
+describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.74.1)', () => {
+  const cleanJudge: StepReplyJudge = {
+    async judge() {
+      return { answers: { asks_change: 0.02, blocks_only_on_pending_ci: 0.01, reports_all_gates_passed: 0.97, reports_unverified_local_check: 0.03 }, model: 'fake', inputTokens: 1 };
+    },
+  };
+
+  const testerFormula = (requiresFullSuite: boolean): Formula => ({
+    name: 'verify', description: 'd', whenToUse: '',
+    steps: [{ name: 'tester', role: 'tester', promptTemplate: 'prompts/p.md', ...(requiresFullSuite ? { requiresFullSuite: true } : {}) }],
+  });
+
+  const freshPass = () => ({ ...reportOf([
+    entry('tests/unit/a.test.ts', [{ status: 'passed' }]),
+    entry('tests/unit/config.test.ts', [{ status: 'passed' }]),
+    entry('tests/integration/opt-in.test.ts', [{ status: 'skipped' }]),
+  ])(), __fresh: true as const });
+
+  it('waits for a delayed fresh report and reads CI only after completion; one suite polled', async () => {
+    let calls = 0;
+    let ciCallsAtFreshReturn = -1;
+    const store = new InMemoryDoltClient();
+    const bus = new EventBus({ noPersist: true });
+    const provider = newFakeProvider({
+      kind: 'fake',
+      script: () => reply('Local gates passed.\nPR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE'),
+    });
+    let ciCalls = 0;
+    let freshReturned = false;
+    let listCalls = 0;
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: bus,
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: {
+        async readReport() {
+          calls += 1;
+          if (calls < 3) {
+            // suite still running: no fresh report yet (stale coder report would also be < stepStartedAt; null models in-flight here)
+            expect(ciCalls, 'CI must not be read while waiting for local evidence').toBe(0);
+            return null;
+          }
+          freshReturned = true;
+          ciCallsAtFreshReturn = ciCalls;
+          return freshPass();
+        },
+        async listTestFiles() { listCalls += 1; return FILES; },
+      },
+    });
+    await expect(dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' })).resolves.toBeDefined();
+    expect(freshReturned).toBe(true);
+    expect(ciCallsAtFreshReturn, 'CI was not read before the fresh report was returned').toBe(0);
+    expect(ciCalls, 'CI read once after local evidence proved green').toBe(1);
+    expect(listCalls, 'test files listed once (one suite evidence check)').toBe(1);
+    expect(calls, 'polled the same report until fresh (no second suite)').toBeGreaterThanOrEqual(3);
+  });
+
+  it('rejects a stale coder report (never counted) with zero CI reads', async () => {
+    const staleCoder = () => ({ ...freshPass(), startTime: Date.now() - 3_600_000, __fresh: undefined });
+    let ciCalls = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({ kind: 'fake', script: () => reply('PR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE') });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 80,
+      fullSuiteEvidence: { async readReport() { return staleCoder(); }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(await stepTrace(store, thrown)).toMatch(/older than the step/);
+    expect(await stepTrace(store, thrown)).toMatch(/no CI was read/);
+    expect(ciCalls, 'CI must not be read when only a stale coder report exists').toBe(0);
+  });
+
+  it('blocks on a failed fresh report with diagnostics and zero CI reads', async () => {
+    let ciCalls = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({ kind: 'fake', script: () => reply('PR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE') });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    const failed = () => reportOf([
+      entry('tests/unit/a.test.ts', [{ status: 'passed' }]),
+      entry('tests/unit/config.test.ts', [{ status: 'failed', fullName: 'config schema requires the new field' }]),
+      entry('tests/integration/opt-in.test.ts', [{ status: 'skipped' }]),
+    ], 1)();
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { return failed(); }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(await stepTrace(store, thrown)).toContain('tests/unit/config.test.ts: config schema requires the new field');
+    expect(ciCalls, 'CI must not be read when local suite failed').toBe(0);
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (real failure must not trigger a retry/suite re-run)').toBe(1);
+  });
+
+  it('times out when no fresh report appears, with diagnostics and zero CI reads', async () => {
+    let ciCalls = 0;
+    let reads = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({ kind: 'fake', script: () => reply('PR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE') });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 60,
+      fullSuiteEvidence: { async readReport() { reads += 1; return null; }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(await stepTrace(store, thrown)).toMatch(/no fresh test report was written within/);
+    expect(await stepTrace(store, thrown)).toMatch(/no CI was read/);
+    expect(ciCalls, 'CI must not be read on timeout').toBe(0);
+    expect(reads, 'polled the same report (one suite), not a second suite').toBeGreaterThan(1);
+    // vibesync-9lzk.74.1 review: timeout/no-fresh-report must block, not retry (a retry would dispatch another agent told to run the suite).
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (no retry on timeout)').toBe(1);
+  });
+
+  it('fails fast (no wait, no retry, no CI) when the reply is a pre-suite local block and no fresh report exists', async () => {
+    let ciCalls = 0;
+    let reads = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({
+      kind: 'fake',
+      script: () => reply('Lint failed before the suite.\nSTEP OUTCOME: BLOCKED - lint failed (tsc exit 2)'),
+    });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { reads += 1; return null; }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    const trace = await stepTrace(store, thrown);
+    expect(trace).toMatch(/no fresh test report/);
+    expect(trace).toMatch(/local block before the suite/);
+    expect(trace).toMatch(/no CI was read/);
+    expect(ciCalls, 'CI must not be read').toBe(0);
+    expect(reads, 'no bounded wait when agent already reported a pre-suite local block').toBe(1);
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (no retry)').toBe(1);
+  });
+
+  it('after fresh green local evidence, reads CI and preserves existing pending-CI gate', async () => {
+    let ciCalls = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({ kind: 'fake', script: () => reply('PR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE') });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pending' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 30 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { return freshPass(); }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    const trace = await stepTrace(store, thrown);
+    // Local evidence was green, so CI was consulted; pending CI is preserved as the blocker (existing gate).
+    expect(ciCalls, 'CI read after green local evidence').toBeGreaterThan(0);
+    expect(trace).toMatch(/still pending|pending/i);
+    expect(trace).not.toMatch(/full suite not/i);
+  });
+});

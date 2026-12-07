@@ -13,9 +13,20 @@ import { loadFormulasFromFile } from '../../../../src/engine/formula/index.js';
 const stepTurn = readFileSync(resolve('src/engine/dispatcher/step-turn.ts'), 'utf8');
 
 describe('full-suite evidence guard (vibesync-6zos.7)', () => {
-  it('the step verdict path runs the check for steps that require the full suite, and fails them closed', () => {
-    expect(stepTurn).toMatch(/stepSpec\.requiresFullSuite\s*\n?\s*\?\s*await this\.fullSuiteShortfall\(/);
-    expect(stepTurn).toMatch(/if \(unproven !== null\) return \{ signal: \{ origin: 'stopped' \}, error: new FullSuiteUnprovenError\(unproven\)/);
+  it('the step verdict path checks fresh full-suite evidence BEFORE reading CI/accepting completion, and fails closed', () => {
+    // vibesync-9lzk.74.1: the gate runs before readStepBlocker (which can read CI). Zero CI reads on failure/timeout.
+    const gateIdx = stepTurn.indexOf('if (stepSpec.requiresFullSuite)');
+    const readBlockerIdx = stepTurn.indexOf('readStepBlocker(');
+    expect(gateIdx, 'full-suite gate exists').toBeGreaterThan(-1);
+    expect(readBlockerIdx, 'blocker/CI read exists').toBeGreaterThan(-1);
+    expect(gateIdx, 'full-suite gate must run before CI/blocker read').toBeLessThan(readBlockerIdx);
+    expect(stepTurn).toMatch(/if \(stepSpec\.requiresFullSuite\) \{[\s\S]*?fullSuiteShortfall\(/);
+    // No fresh report (timeout/pre-suite local block) blocks without retry. A fresh report that evidences a real suite
+    // failure blocks without retry (no second suite); a fresh-but-incomplete report (missing files / not run / did not load)
+    // keeps the bounded retry path.
+    expect(stepTurn).toMatch(/unproven\.noRetry \? new StepBlockedError\(unproven\.reason\) : new FullSuiteUnprovenError\(unproven\.reason\)/);
+    expect(stepTurn).toMatch(/const noRetry = .*the full suite has failures/);
+    expect(stepTurn).toMatch(/signal: \{ origin: 'stopped' \}, error, failureClass: null/);
     // A short report is sent back to the coder, bounded, and the retry prompt carries the reason (both outside reviews).
     expect(stepTurn).toMatch(/failure\.error instanceof FullSuiteUnprovenError && state\.attempt < FULL_SUITE_ATTEMPTS/);
     expect(stepTurn).toMatch(/\}\) \+ fullSuiteRetryNote\(args\.step\) \+/);
@@ -26,5 +37,12 @@ describe('full-suite evidence guard (vibesync-6zos.7)', () => {
     const coder = formula!.steps.find((s) => s.role === 'coder');
     expect(coder, 'the formula has a coder step').toBeDefined();
     expect(coder!.requiresFullSuite).toBe(true);
+  });
+
+  it.each(['code-review', 'implement-fix', 'onboard-feature'])('the shipped %s formula requires fresh full-suite evidence of its tester step (config, not a name check)', (name) => {
+    const [formula] = loadFormulasFromFile(resolve(`packs/gastown/formulas/${name}.toml`));
+    const tester = formula!.steps.find((s) => s.role === 'tester');
+    expect(tester, 'the formula has a tester step').toBeDefined();
+    expect(tester!.requiresFullSuite).toBe(true);
   });
 });
