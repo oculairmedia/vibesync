@@ -276,7 +276,12 @@ export class StepTurnRunner {
     // to this step's own attempt start.
     if (stepSpec.requiresFullSuite) {
       const unproven = await this.fullSuiteShortfall(args, attemptStartedAt);
-      if (unproven !== null) return { signal: { origin: 'stopped' }, error: new FullSuiteUnprovenError(unproven), failureClass: null };
+      if (unproven !== null) {
+        // Timeout/no-fresh-report: block without retry (a retry would dispatch another agent told to run the suite).
+        // Other shortfalls (fresh but incomplete/failing report) keep the existing retry path.
+        const error = unproven.timedOut ? new StepBlockedError(unproven.reason) : new FullSuiteUnprovenError(unproven.reason);
+        return { signal: { origin: 'stopped' }, error, failureClass: null };
+      }
     }
     const bead = await this.deps.walker.readStep(args.step.id);
     const declared = bead ? readFailureClass(bead.metadata) : null;
@@ -294,10 +299,10 @@ export class StepTurnRunner {
   }
 
   /** Why this step has not proven a full-suite run, or null when it has (vibesync-6zos.7). Fails closed. */
-  private async fullSuiteShortfall(args: StepRunArgs, attemptStartedAt: Date): Promise<string | null> {
+  private async fullSuiteShortfall(args: StepRunArgs, attemptStartedAt: Date): Promise<{ reason: string; timedOut: boolean } | null> {
     const source = this.deps.fullSuiteEvidence;
     const workBeadId = args.input.motivatingBeadId;
-    if (!source) return 'full suite not proven: no evidence reader is configured';
+    if (!source) return { reason: 'full suite not proven: no evidence reader is configured', timedOut: false };
     // A run started with neither a work bead nor a workdir (e.g. POST /formulas/:name/run with only an input) has no checkout
     // and no report to check: nothing to prove against. It is not checked, and the gap is recorded so it stays visible.
     // A run WITH a work bead but no workdir is broken wiring, not that case: it fails closed.
@@ -305,31 +310,35 @@ export class StepTurnRunner {
       this.deps.emit('dispatcher/full-suite.not_checked', args.moleculeId, args.step.id, { reason: 'no work bead and no workdir' });
       return null;
     }
-    if (!workBeadId || !args.workdir) return 'full suite not proven: the step has a work bead but no workdir (or a workdir but no work bead) to check';
+    if (!workBeadId || !args.workdir) return { reason: 'full suite not proven: the step has a work bead but no workdir (or a workdir but no work bead) to check', timedOut: false };
     const pollMs = this.deps.fullSuitePollMs ?? FULL_SUITE_POLL_MS;
     const maxWaitMs = this.deps.fullSuiteMaxWaitMs ?? FULL_SUITE_MAX_WAIT_MS;
     const deadline = Date.now() + maxWaitMs;
     try {
       const testFiles = await source.listTestFiles(args.workdir);
-      if (testFiles.length === 0) return `full suite not proven: no test files found under ${args.workdir}`;
+      if (testFiles.length === 0) return { reason: `full suite not proven: no test files found under ${args.workdir}`, timedOut: false };
       let report = await source.readReport(workBeadId);
       // vibesync-9lzk.74.1: the tester's suite may still be running when its turn ends. Wait for a fresh report (written
       // during this step) from that same suite; never start another suite. A stale/missing report before the deadline means
       // "in flight" or "not run yet" — keep waiting. A fresh report is final evidence (vitest writes it on completion).
       while (!isFreshReport(report, attemptStartedAt)) {
-        if (args.cancelled()) return 'full suite not proven: cancelled while waiting for the suite report';
+        if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', timedOut: false };
         if (Date.now() >= deadline) {
-          return report === null
-            ? `full suite not proven: no fresh test report was written within ${maxWaitMs}ms (suite still running or never started); no CI was read`
-            : `full suite not proven: the test report is older than the step and no fresh report appeared within ${maxWaitMs}ms; no CI was read`;
+          return {
+            reason: report === null
+              ? `full suite not proven: no fresh test report was written within ${maxWaitMs}ms (suite still running or never started); no CI was read`
+              : `full suite not proven: the test report is older than the step and no fresh report appeared within ${maxWaitMs}ms; no CI was read`,
+            timedOut: true,
+          };
         }
         await sleep(pollMs);
-        if (args.cancelled()) return 'full suite not proven: cancelled while waiting for the suite report';
+        if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', timedOut: false };
         report = await source.readReport(workBeadId);
       }
-      return fullSuiteShortfall({ report, stepStartedAt: attemptStartedAt, testFiles, workdir: args.workdir });
+      const reason = fullSuiteShortfall({ report, stepStartedAt: attemptStartedAt, testFiles, workdir: args.workdir });
+      return reason === null ? null : { reason, timedOut: false };
     } catch (error) {
-      return `full suite not proven: the evidence could not be read (${stringifyError(error)})`;
+      return { reason: `full suite not proven: the evidence could not be read (${stringifyError(error)})`, timedOut: false };
     }
   }
 

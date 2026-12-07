@@ -334,6 +334,8 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
     expect(await stepTrace(store, thrown)).toMatch(/no CI was read/);
     expect(ciCalls, 'CI must not be read on timeout').toBe(0);
     expect(reads, 'polled the same report (one suite), not a second suite').toBeGreaterThan(1);
+    // vibesync-9lzk.74.1 review: timeout/no-fresh-report must block, not retry (a retry would dispatch another agent told to run the suite).
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (no retry on timeout)').toBe(1);
   });
 
   it('after fresh green local evidence, reads CI and preserves existing pending-CI gate', async () => {
