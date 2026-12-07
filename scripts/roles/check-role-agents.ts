@@ -63,7 +63,7 @@ export function check(options: CheckOptions, output: (line: string) => void = co
           status = Math.max(status, 1);
           const a = expected.split('\n'); const b = actual.split('\n');
           let i = 0; while (i < Math.max(a.length, b.length) && a[i] === b[i]) i++;
-          output(`${role} ${id}: differs at line ${i + 1}\n  persona: ${a[i] ?? '<end of file>'}\n  stored: ${b[i] ?? '<end of file>'}`);
+          output(`${role} ${id}: differs at line ${i + 1}`);
         }
       } catch (error) {
         status = 2;

@@ -32,16 +32,28 @@ describe('role persona check', () => {
     const args = ['scripts/roles/check-role-agents.ts', '--project', options.project, '--pack', options.pack, '--agents-dir', options.agentsDir, '--registry-db', options.registryDb];
     const synced = spawnSync('bun', args, { encoding: 'utf8' });
     expect(synced.status, synced.stderr).toBe(0);
-    writeFileSync(join(options.agentsDir, `${Buffer.from('agent-one').toString('base64')}.json`), JSON.stringify({ system: 'drifted sentence' }));
+    const personaSentinel = 'PERSONA_SENTINEL_CLI_DO_NOT_LEAK';
+    const storedSentinel = 'STORED_SENTINEL_CLI_DO_NOT_LEAK';
+    writeFileSync(join(options.pack, '.letta/agents/one.md'), `---\none\n---\n${personaSentinel}\n`);
+    writeFileSync(join(options.agentsDir, `${Buffer.from('agent-one').toString('base64')}.json`), JSON.stringify({ system: `---\none\n---\n${storedSentinel}\n` }));
     const drift = spawnSync('bun', args, { encoding: 'utf8' });
     expect(drift.status, drift.stderr).toBe(1);
-    expect(drift.stdout).toContain('drifted sentence');
+    expect(drift.stdout).toContain('one agent-one: differs at line 4');
+    expect(drift.stdout).not.toContain(personaSentinel);
+    expect(drift.stdout).not.toContain(storedSentinel);
   });
   it('passes when all registered role personas match', () => { const { run } = fixture(); expect(run()).toMatchObject({ status: 0, text: expect.stringContaining('two agent-two: in sync') }); });
-  it('reports the first differing lines from the store and persona', () => {
+  it('reports role, id, and first differing line without persona contents', () => {
     const { options, run } = fixture();
-    writeFileSync(join(options.agentsDir, `${Buffer.from('agent-two').toString('base64')}.json`), JSON.stringify({ system: '---\ntwo\n---\nChanged sentence.' }));
-    const result = run(); expect(result.status).toBe(1); expect(result.text).toContain('two agent-two: differs at line 4'); expect(result.text).toContain('Original sentence.'); expect(result.text).toContain('Changed sentence.');
+    const personaSentinel = 'PERSONA_SENTINEL_DIRECT_DO_NOT_LEAK';
+    const storedSentinel = 'STORED_SENTINEL_DIRECT_DO_NOT_LEAK';
+    writeFileSync(join(options.pack, '.letta/agents/two.md'), `---\ntwo\n---\n${personaSentinel}\n`);
+    writeFileSync(join(options.agentsDir, `${Buffer.from('agent-two').toString('base64')}.json`), JSON.stringify({ system: `---\ntwo\n---\n${storedSentinel}\n` }));
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(result.text).toContain('two agent-two: differs at line 4');
+    expect(result.text).not.toContain(personaSentinel);
+    expect(result.text).not.toContain(storedSentinel);
   });
   it('fails closed when a registration is missing', () => {
     const { options, run } = fixture(); const db = new Database(options.registryDb); db.prepare('DELETE FROM project_role_agents WHERE role_name = ?').run('one'); db.close();
