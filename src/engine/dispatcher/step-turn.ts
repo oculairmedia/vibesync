@@ -1,5 +1,5 @@
 import type { MoleculeWalker, StepSpec } from '../molecule/index.js';
-import { STEP_OUTCOME_INSTRUCTIONS } from './step-outcome.js';
+import { parseBlockedOutcome, STEP_OUTCOME_INSTRUCTIONS } from './step-outcome.js';
 import { PROJECT_MEMORY_READ_FAILED_EVENT, renderProjectMemory, type ProjectMemorySource } from './project-memory.js';
 import { renderContext, renderTemplate } from './render.js';
 import {
@@ -275,11 +275,12 @@ export class StepTurnRunner {
     // bounded and polls the same report (no second suite, no wake). Never count a coder's report: freshness is relative
     // to this step's own attempt start.
     if (stepSpec.requiresFullSuite) {
-      const unproven = await this.fullSuiteShortfall(args, attemptStartedAt);
+      const localBlocked = parseBlockedOutcome(output.text);
+      const unproven = await this.fullSuiteShortfall(args, attemptStartedAt, localBlocked);
       if (unproven !== null) {
-        // Timeout/no-fresh-report: block without retry (a retry would dispatch another agent told to run the suite).
-        // Other shortfalls (fresh but incomplete/failing report) keep the existing retry path.
-        const error = unproven.timedOut ? new StepBlockedError(unproven.reason) : new FullSuiteUnprovenError(unproven.reason);
+        // No fresh report (timeout, cancelled while waiting, or pre-suite local block): block without retry — a retry
+        // would dispatch another agent told to run the suite. Fresh-but-incomplete/failing report keeps the retry path.
+        const error = unproven.noRetry ? new StepBlockedError(unproven.reason) : new FullSuiteUnprovenError(unproven.reason);
         return { signal: { origin: 'stopped' }, error, failureClass: null };
       }
     }
@@ -299,10 +300,10 @@ export class StepTurnRunner {
   }
 
   /** Why this step has not proven a full-suite run, or null when it has (vibesync-6zos.7). Fails closed. */
-  private async fullSuiteShortfall(args: StepRunArgs, attemptStartedAt: Date): Promise<{ reason: string; timedOut: boolean } | null> {
+  private async fullSuiteShortfall(args: StepRunArgs, attemptStartedAt: Date, localBlocked: string | null = null): Promise<{ reason: string; noRetry: boolean } | null> {
     const source = this.deps.fullSuiteEvidence;
     const workBeadId = args.input.motivatingBeadId;
-    if (!source) return { reason: 'full suite not proven: no evidence reader is configured', timedOut: false };
+    if (!source) return { reason: 'full suite not proven: no evidence reader is configured', noRetry: false };
     // A run started with neither a work bead nor a workdir (e.g. POST /formulas/:name/run with only an input) has no checkout
     // and no report to check: nothing to prove against. It is not checked, and the gap is recorded so it stays visible.
     // A run WITH a work bead but no workdir is broken wiring, not that case: it fails closed.
@@ -310,35 +311,46 @@ export class StepTurnRunner {
       this.deps.emit('dispatcher/full-suite.not_checked', args.moleculeId, args.step.id, { reason: 'no work bead and no workdir' });
       return null;
     }
-    if (!workBeadId || !args.workdir) return { reason: 'full suite not proven: the step has a work bead but no workdir (or a workdir but no work bead) to check', timedOut: false };
+    if (!workBeadId || !args.workdir) return { reason: 'full suite not proven: the step has a work bead but no workdir (or a workdir but no work bead) to check', noRetry: false };
     const pollMs = this.deps.fullSuitePollMs ?? FULL_SUITE_POLL_MS;
     const maxWaitMs = this.deps.fullSuiteMaxWaitMs ?? FULL_SUITE_MAX_WAIT_MS;
     const deadline = Date.now() + maxWaitMs;
     try {
       const testFiles = await source.listTestFiles(args.workdir);
-      if (testFiles.length === 0) return { reason: `full suite not proven: no test files found under ${args.workdir}`, timedOut: false };
+      if (testFiles.length === 0) return { reason: `full suite not proven: no test files found under ${args.workdir}`, noRetry: false };
       let report = await source.readReport(workBeadId);
       // vibesync-9lzk.74.1: the tester's suite may still be running when its turn ends. Wait for a fresh report (written
       // during this step) from that same suite; never start another suite. A stale/missing report before the deadline means
       // "in flight" or "not run yet" — keep waiting. A fresh report is final evidence (vitest writes it on completion).
       while (!isFreshReport(report, attemptStartedAt)) {
-        if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', timedOut: false };
+        if (localBlocked !== null) {
+          // The agent already reported a local block and produced no fresh suite report. This is a pre-suite failure
+          // (e.g. lint/typecheck failed before the suite). Fail fast: waiting cannot produce a fresh report and would
+          // hide the real blocker; never retry (no fresh report => no second suite dispatch). No CI was read.
+          return {
+            reason: report === null
+              ? `full suite not proven: no fresh test report for this step (the agent reported a local block before the suite: ${localBlocked}); no CI was read`
+              : `full suite not proven: the test report is older than the step (the agent reported a local block before a fresh suite: ${localBlocked}); no CI was read`,
+            noRetry: true,
+          };
+        }
+        if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', noRetry: true };
         if (Date.now() >= deadline) {
           return {
             reason: report === null
               ? `full suite not proven: no fresh test report was written within ${maxWaitMs}ms (suite still running or never started); no CI was read`
               : `full suite not proven: the test report is older than the step and no fresh report appeared within ${maxWaitMs}ms; no CI was read`,
-            timedOut: true,
+            noRetry: true,
           };
         }
         await sleep(pollMs);
-        if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', timedOut: false };
+        if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', noRetry: true };
         report = await source.readReport(workBeadId);
       }
       const reason = fullSuiteShortfall({ report, stepStartedAt: attemptStartedAt, testFiles, workdir: args.workdir });
-      return reason === null ? null : { reason, timedOut: false };
+      return reason === null ? null : { reason, noRetry: false };
     } catch (error) {
-      return { reason: `full suite not proven: the evidence could not be read (${stringifyError(error)})`, timedOut: false };
+      return { reason: `full suite not proven: the evidence could not be read (${stringifyError(error)})`, noRetry: false };
     }
   }
 

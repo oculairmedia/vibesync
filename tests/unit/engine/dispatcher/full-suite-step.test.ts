@@ -338,6 +338,37 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
     expect(provider.recorder.prompts.length, 'one agent dispatch only (no retry on timeout)').toBe(1);
   });
 
+  it('fails fast (no wait, no retry, no CI) when the reply is a pre-suite local block and no fresh report exists', async () => {
+    let ciCalls = 0;
+    let reads = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({
+      kind: 'fake',
+      script: () => reply('Lint failed before the suite.\nSTEP OUTCOME: BLOCKED - lint failed (tsc exit 2)'),
+    });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { reads += 1; return null; }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    const trace = await stepTrace(store, thrown);
+    expect(trace).toMatch(/no fresh test report/);
+    expect(trace).toMatch(/local block before the suite/);
+    expect(trace).toMatch(/no CI was read/);
+    expect(ciCalls, 'CI must not be read').toBe(0);
+    expect(reads, 'no bounded wait when agent already reported a pre-suite local block').toBe(1);
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (no retry)').toBe(1);
+  });
+
   it('after fresh green local evidence, reads CI and preserves existing pending-CI gate', async () => {
     let ciCalls = 0;
     const store = new InMemoryDoltClient();
