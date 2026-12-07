@@ -309,6 +309,7 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
     expect(thrown).toBeInstanceOf(FormulaDispatchError);
     expect(await stepTrace(store, thrown)).toContain('tests/unit/config.test.ts: config schema requires the new field');
     expect(ciCalls, 'CI must not be read when local suite failed').toBe(0);
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (real failure must not trigger a retry/suite re-run)').toBe(1);
   });
 
   it('times out when no fresh report appears, with diagnostics and zero CI reads', async () => {

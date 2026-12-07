@@ -21,8 +21,11 @@ describe('full-suite evidence guard (vibesync-6zos.7)', () => {
     expect(readBlockerIdx, 'blocker/CI read exists').toBeGreaterThan(-1);
     expect(gateIdx, 'full-suite gate must run before CI/blocker read').toBeLessThan(readBlockerIdx);
     expect(stepTurn).toMatch(/if \(stepSpec\.requiresFullSuite\) \{[\s\S]*?fullSuiteShortfall\(/);
-    // No fresh report (timeout/pre-suite local block) blocks without retry; a fresh-but-incomplete report retries (bounded).
+    // No fresh report (timeout/pre-suite local block) blocks without retry. A fresh report that evidences a real suite
+    // failure blocks without retry (no second suite); a fresh-but-incomplete report (missing files / not run / did not load)
+    // keeps the bounded retry path.
     expect(stepTurn).toMatch(/unproven\.noRetry \? new StepBlockedError\(unproven\.reason\) : new FullSuiteUnprovenError\(unproven\.reason\)/);
+    expect(stepTurn).toMatch(/const noRetry = .*the full suite has failures/);
     expect(stepTurn).toMatch(/signal: \{ origin: 'stopped' \}, error, failureClass: null/);
     // A short report is sent back to the coder, bounded, and the retry prompt carries the reason (both outside reviews).
     expect(stepTurn).toMatch(/failure\.error instanceof FullSuiteUnprovenError && state\.attempt < FULL_SUITE_ATTEMPTS/);

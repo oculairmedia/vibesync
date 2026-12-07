@@ -348,7 +348,13 @@ export class StepTurnRunner {
         report = await source.readReport(workBeadId);
       }
       const reason = fullSuiteShortfall({ report, stepStartedAt: attemptStartedAt, testFiles, workdir: args.workdir });
-      return reason === null ? null : { reason, noRetry: false };
+      if (reason === null) return null;
+      // A fresh report that evidences a real suite failure (failing tests/suites or success:false) blocks without
+      // retry: the suite ran and failed, so dispatching another agent to "run the suite" would start a second suite.
+      // An incomplete report (missing files / not-run / did not load / no test passed) keeps the bounded retry path so
+      // the agent can produce a complete full-suite report.
+      const noRetry = /^(the full suite has failures:|the full suite has \d+ failing test|the full suite has \d+ failed suite|the full suite did not succeed\b)/.test(reason);
+      return { reason, noRetry };
     } catch (error) {
       return { reason: `full suite not proven: the evidence could not be read (${stringifyError(error)})`, noRetry: false };
     }
