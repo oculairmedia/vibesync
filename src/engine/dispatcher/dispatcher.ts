@@ -120,6 +120,10 @@ export interface FormulaDispatcherOptions {
   readonly turnLimitRecordStore?: TurnLimitRecordStore;
   /** vibesync-6zos.7: reads the full-suite evidence of steps with `requires_full_suite`. Default: the vitest report in /tmp. */
   readonly fullSuiteEvidence?: FullSuiteEvidenceSource;
+  /** vibesync-9lzk.74.1: how often to poll for a fresh suite report (ms). Default: 2000. */
+  readonly fullSuitePollMs?: number;
+  /** vibesync-9lzk.74.1: max wait for a fresh suite report before blocking (ms). Default: 10 minutes. */
+  readonly fullSuiteMaxWaitMs?: number;
   /**
    * Called (never throws) right after a molecule is cooked and registered, so
    * the step loop can pick up its first ready steps promptly instead of waiting
@@ -193,6 +197,8 @@ export class FormulaDispatcher implements ReadyStepRunner {
       turnLimitRecordStore: (projectIdentifier) =>
         opts.turnLimitRecordStore ?? this.projectBindings(projectIdentifier).workBeads ?? this.walker,
       fullSuiteEvidence: opts.fullSuiteEvidence ?? vitestReportEvidence(),
+      ...(opts.fullSuitePollMs !== undefined ? { fullSuitePollMs: opts.fullSuitePollMs } : {}),
+      ...(opts.fullSuiteMaxWaitMs !== undefined ? { fullSuiteMaxWaitMs: opts.fullSuiteMaxWaitMs } : {}),
     });
     this.settler = new MoleculeSettler({
       walker: this.walker,

@@ -62,6 +62,15 @@ passes:
 - A FAIL or INCONCLUSIVE result must stop the run: after your report, end your
   reply with the exact final line `STEP OUTCOME: BLOCKED - <which gate failed>`.
 
+## Full suite (engine-enforced)
+
+Run the FULL test suite as the last step before you deliver your verdict; the engine reads its report (`/tmp/vitest-<work bead>.json`) and sends the work back if it is missing, old or incomplete. Use the command your task gives (normally `node node_modules/vitest/vitest.mjs run --reporter=json --outputFile=/tmp/vitest-<work bead>.json` under Node 20). Rules:
+- ONE RUN AT A TIME. Never start a second run, and never launch a replacement, while one is alive. Your command tool may return before a long command has exited: if it hands you a session or task id, or output that stops without an exit code, the suite is STILL RUNNING. Wait on that same run (poll it, read its log) until it exits; about three minutes is a guide, not a deadline to give up on. Do not background it with `&` or `nohup`, do not detach it, and do not change its options to speed it up.
+- Read its numbers when it exits: `success`, failed tests, files that failed to load. A filtered run (a file, or `-t`) is a debugging aid, never the report.
+- If it fails, diagnose first. Report the exact diagnostics (the failing test names and messages, the command output). Never rerun unchanged code hoping for green.
+- After the full suite, read every failure; treat a run that exits non-zero with every test passing (vitest "unhandled errors") as a failure too. If an existing test fails because of the change and was built on the behaviour the bead removes, update that test in the same PR: change its setup or harness only; do not remove, weaken or reorder an assertion unless the bead itself changes the asserted behaviour; list each changed test in the PR body with one line saying why its premise no longer holds. If the failure shows the change is wrong, report it as FAIL with the exact diagnostics.
+- A change made after the suite ran is unverified, including a change a commit hook makes: after you commit, check the tree is unchanged, and if a hook changed files, run the suite again.
+
 ## Output format
 
 ```

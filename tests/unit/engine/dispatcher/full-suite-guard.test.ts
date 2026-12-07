@@ -13,8 +13,14 @@ import { loadFormulasFromFile } from '../../../../src/engine/formula/index.js';
 const stepTurn = readFileSync(resolve('src/engine/dispatcher/step-turn.ts'), 'utf8');
 
 describe('full-suite evidence guard (vibesync-6zos.7)', () => {
-  it('the step verdict path runs the check for steps that require the full suite, and fails them closed', () => {
-    expect(stepTurn).toMatch(/stepSpec\.requiresFullSuite\s*\n?\s*\?\s*await this\.fullSuiteShortfall\(/);
+  it('the step verdict path checks fresh full-suite evidence BEFORE reading CI/accepting completion, and fails closed', () => {
+    // vibesync-9lzk.74.1: the gate runs before readStepBlocker (which can read CI). Zero CI reads on failure/timeout.
+    const gateIdx = stepTurn.indexOf('if (stepSpec.requiresFullSuite)');
+    const readBlockerIdx = stepTurn.indexOf('readStepBlocker(');
+    expect(gateIdx, 'full-suite gate exists').toBeGreaterThan(-1);
+    expect(readBlockerIdx, 'blocker/CI read exists').toBeGreaterThan(-1);
+    expect(gateIdx, 'full-suite gate must run before CI/blocker read').toBeLessThan(readBlockerIdx);
+    expect(stepTurn).toMatch(/if \(stepSpec\.requiresFullSuite\) \{[\s\S]*?fullSuiteShortfall\(/);
     expect(stepTurn).toMatch(/if \(unproven !== null\) return \{ signal: \{ origin: 'stopped' \}, error: new FullSuiteUnprovenError\(unproven\)/);
     // A short report is sent back to the coder, bounded, and the retry prompt carries the reason (both outside reviews).
     expect(stepTurn).toMatch(/failure\.error instanceof FullSuiteUnprovenError && state\.attempt < FULL_SUITE_ATTEMPTS/);
@@ -26,5 +32,12 @@ describe('full-suite evidence guard (vibesync-6zos.7)', () => {
     const coder = formula!.steps.find((s) => s.role === 'coder');
     expect(coder, 'the formula has a coder step').toBeDefined();
     expect(coder!.requiresFullSuite).toBe(true);
+  });
+
+  it.each(['code-review', 'implement-fix', 'onboard-feature'])('the shipped %s formula requires fresh full-suite evidence of its tester step (config, not a name check)', (name) => {
+    const [formula] = loadFormulasFromFile(resolve(`packs/gastown/formulas/${name}.toml`));
+    const tester = formula!.steps.find((s) => s.role === 'tester');
+    expect(tester, 'the formula has a tester step').toBeDefined();
+    expect(tester!.requiresFullSuite).toBe(true);
   });
 });

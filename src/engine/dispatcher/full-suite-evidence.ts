@@ -13,7 +13,9 @@ import { join, relative } from 'node:path';
 /** The parts of a vitest `--reporter=json` report this check reads. */
 export interface VitestReport {
   readonly startTime?: number;
+  readonly success?: boolean;
   readonly numFailedTests?: number;
+  readonly numFailedTestSuites?: number;
   readonly testResults?: ReadonlyArray<{
     readonly name?: string;
     readonly status?: string;
@@ -67,6 +69,8 @@ export function fullSuiteShortfall(input: FullSuiteEvidenceInput): string | null
     if (failed) return `the full suite has failures: ${shortName(f.name)}: ${failed.fullName ?? failed.title ?? 'a test'}`;
   }
   if ((report.numFailedTests ?? 0) > 0) return `the full suite has ${report.numFailedTests} failing test(s)`;
+  if ((report.numFailedTestSuites ?? 0) > 0) return `the full suite has ${report.numFailedTestSuites} failed suite(s)`;
+  if (report.success === false) return 'the full suite did not succeed (report.success is false)';
   // A report where nothing passed (every test skipped, by a filter or a config) proves nothing (CodeRabbit). A mix of
   // passed and skipped stays valid: opt-in suites skip their tests.
   if (!files.some((f) => (f.assertionResults ?? []).some((a) => a.status === 'passed'))) return 'full suite not proven: no test passed (every test was skipped)';
