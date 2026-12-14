@@ -341,6 +341,38 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
     expect(provider.recorder.prompts.length, 'one agent dispatch only (failed report must not trigger a retry/second suite even if incomplete)').toBe(1);
   });
 
+  it('blocks (no retry, no CI) on a fresh report missing success===true (not a passing verdict)', async () => {
+    let ciCalls = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({ kind: 'fake', script: () => reply('PR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE') });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    const noSuccess = () => {
+      const r = reportOf([
+        entry('tests/unit/a.test.ts', [{ status: 'passed' }]),
+        entry('tests/unit/config.test.ts', [{ status: 'passed' }]),
+        entry('tests/integration/opt-in.test.ts', [{ status: 'skipped' }]),
+      ])();
+      delete (r as { success?: boolean }).success;
+      return r;
+    };
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { return noSuccess(); }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(await stepTrace(store, thrown)).toMatch(/success is not true/);
+    expect(ciCalls, 'CI must not be read when report lacks success===true').toBe(0);
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (no retry/second suite)').toBe(1);
+  });
+
   it('times out when no fresh report appears, with diagnostics and zero CI reads', async () => {
     let ciCalls = 0;
     let reads = 0;
