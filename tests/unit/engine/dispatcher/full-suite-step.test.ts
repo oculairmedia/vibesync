@@ -156,11 +156,29 @@ describe('requires_full_suite steps (vibesync-6zos.7)', () => {
     expect(await stepTrace(h.store, thrown)).toMatch(/work bead but no workdir/);
   });
 
-  it('an evidence read that throws fails the step closed, naming the error', async () => {
+  it('an evidence read that throws fails the step closed, naming the error (no retry/second suite)', async () => {
     const h = harness(() => null, true, { readThrows: true });
     const thrown = await h.run().catch((e: unknown) => e);
     expect(thrown).toBeInstanceOf(FormulaDispatchError);
     expect(await stepTrace(h.store, thrown)).toMatch(/evidence could not be read \(EACCES: permission denied\)/);
+    // Read/parse errors are genuine local diagnostics: do not dispatch another agent / start another suite.
+    // (harness() exposes no provider; assert via read count: one evidence check only.)
+    expect(h.reads).toEqual([BEAD]);
+  });
+
+  it('missing test files under workdir fails closed with no retry (no second suite)', async () => {
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({ kind: 'fake', script: () => reply('Done. STEP OUTCOME: DONE') });
+    let reportReads = 0;
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      fullSuiteEvidence: { async readReport() { reportReads += 1; return reportOf([entry('tests/unit/a.test.ts', [{ status: 'passed' }])])(); }, async listTestFiles() { return []; } },
+    });
+    const thrown = await dispatcher.run({ formula: coderOnly(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(await stepTrace(store, thrown)).toMatch(/no test files found/);
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (no retry/second suite)').toBe(1);
+    expect(reportReads, 'report not polled/read after missing-files diagnostic').toBe(0);
   });
 
   it('a coder whose report falls short is sent back to run again, told why, and the run completes once it proves the suite (both outside reviews)', async () => {
@@ -339,6 +357,35 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
     expect(trace).toMatch(/(has failures|failing test|not in the report|did not load|full suite not)/);
     expect(ciCalls, 'CI must not be read when local suite failed').toBe(0);
     expect(provider.recorder.prompts.length, 'one agent dispatch only (failed report must not trigger a retry/second suite even if incomplete)').toBe(1);
+  });
+
+  it('blocks (no retry, no CI) on an aggregate-only failure (totals fail but no per-test failure entry)', async () => {
+    let ciCalls = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({ kind: 'fake', script: () => reply('PR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE') });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    // Aggregate-only: totals say failed, but no assertion is marked failed and no suite marked failed.
+    const aggregateOnly = () => ({ ...reportOf([
+      entry('tests/unit/a.test.ts', [{ status: 'passed' }]),
+      entry('tests/unit/config.test.ts', [{ status: 'passed' }]),
+      entry('tests/integration/opt-in.test.ts', [{ status: 'skipped' }]),
+    ])(), success: false, numFailedTests: 1, numFailedTestSuites: 0 });
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { return aggregateOnly(); }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(await stepTrace(store, thrown)).toMatch(/failing/);
+    expect(ciCalls, 'CI must not be read when aggregate totals indicate failure').toBe(0);
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (no retry/second suite)').toBe(1);
   });
 
   it('blocks (no retry, no CI) on a fresh report missing success===true (not a passing verdict)', async () => {

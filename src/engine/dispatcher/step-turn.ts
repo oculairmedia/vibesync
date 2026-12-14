@@ -317,7 +317,8 @@ export class StepTurnRunner {
     const deadline = Date.now() + maxWaitMs;
     try {
       const testFiles = await source.listTestFiles(args.workdir);
-      if (testFiles.length === 0) return { reason: `full suite not proven: no test files found under ${args.workdir}`, noRetry: false };
+      if (args.cancelled()) return { reason: 'full suite not proven: cancelled before reading the suite report', noRetry: true };
+      if (testFiles.length === 0) return { reason: `full suite not proven: no test files found under ${args.workdir}`, noRetry: true };
       let report = await source.readReport(workBeadId);
       // vibesync-9lzk.74.1: the tester's suite may still be running when its turn ends. Wait for a fresh report (written
       // during this step) from that same suite; never start another suite. A stale/missing report before the deadline means
@@ -347,6 +348,7 @@ export class StepTurnRunner {
         if (args.cancelled()) return { reason: 'full suite not proven: cancelled while waiting for the suite report', noRetry: true };
         report = await source.readReport(workBeadId);
       }
+      if (args.cancelled()) return { reason: 'full suite not proven: cancelled before reading the suite verdict', noRetry: true };
       const reason = fullSuiteShortfall({ report, stepStartedAt: attemptStartedAt, testFiles, workdir: args.workdir });
       if (reason === null) return null;
       // A fresh report that evidences a real suite failure (failing tests/suites or success not true) blocks without
@@ -361,7 +363,9 @@ export class StepTurnRunner {
       const noRetry = hasTestFailure || hasSuiteFailure || (report.numFailedTests ?? 0) > 0 || (report.numFailedTestSuites ?? 0) > 0 || report.success !== true;
       return { reason, noRetry };
     } catch (error) {
-      return { reason: `full suite not proven: the evidence could not be read (${stringifyError(error)})`, noRetry: false };
+      // Read/parse errors are genuine local-environment diagnostics: preserve them and do not retry (a retry would
+      // dispatch another agent / start another suite without fixing the broken evidence source).
+      return { reason: `full suite not proven: the evidence could not be read (${stringifyError(error)})`, noRetry: true };
     }
   }
 

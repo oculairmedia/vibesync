@@ -31,6 +31,12 @@ describe('full-suite evidence guard (vibesync-6zos.7)', () => {
     expect(stepTurn).toMatch(/const noRetry = hasTestFailure \|\| hasSuiteFailure \|\| \(report\.numFailedTests \?\? 0\) > 0 \|\| \(report\.numFailedTestSuites \?\? 0\) > 0 \|\| report\.success !== true/);
     // Missing success is treated as no-retry (not a clean pass / not retryable).
     expect(stepTurn).not.toMatch(/report\.success === false\s*;?\s*\n?\s*return \{ reason, noRetry \}/);
+    // Read/parse errors and missing test files are genuine local diagnostics: no retry (would start another suite).
+    expect(stepTurn).toMatch(/evidence could not be read[\s\S]*noRetry: true/);
+    expect(stepTurn).toMatch(/no test files found[\s\S]*noRetry: true/);
+    // Cancellation is rechecked after async evidence reads before verdict/CI.
+    expect(stepTurn).toMatch(/cancelled before reading the suite report/);
+    expect(stepTurn).toMatch(/cancelled before reading the suite verdict/);
     expect(stepTurn).toMatch(/signal: \{ origin: 'stopped' \}, error, failureClass: null/);
     // A short report is sent back to the coder, bounded, and the retry prompt carries the reason (both outside reviews).
     expect(stepTurn).toMatch(/failure\.error instanceof FullSuiteUnprovenError && state\.attempt < FULL_SUITE_ATTEMPTS/);
