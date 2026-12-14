@@ -28,7 +28,9 @@ describe('full-suite evidence guard (vibesync-6zos.7)', () => {
     expect(stepTurn).toMatch(/unproven\.noRetry \? new StepBlockedError\(unproven\.reason\) : new FullSuiteUnprovenError\(unproven\.reason\)/);
     expect(stepTurn).toMatch(/const hasTestFailure = files\.some\(/);
     expect(stepTurn).toMatch(/const hasSuiteFailure = files\.some\(/);
-    expect(stepTurn).toMatch(/const noRetry = hasTestFailure \|\| hasSuiteFailure \|\| \(report\.numFailedTests \?\? 0\) > 0 \|\| \(report\.numFailedTestSuites \?\? 0\) > 0 \|\| report\.success === false/);
+    expect(stepTurn).toMatch(/const noRetry = hasTestFailure \|\| hasSuiteFailure \|\| \(report\.numFailedTests \?\? 0\) > 0 \|\| \(report\.numFailedTestSuites \?\? 0\) > 0 \|\| report\.success !== true/);
+    // Missing success is treated as no-retry (not a clean pass / not retryable).
+    expect(stepTurn).not.toMatch(/report\.success === false\s*;?\s*\n?\s*return \{ reason, noRetry \}/);
     expect(stepTurn).toMatch(/signal: \{ origin: 'stopped' \}, error, failureClass: null/);
     // A short report is sent back to the coder, bounded, and the retry prompt carries the reason (both outside reviews).
     expect(stepTurn).toMatch(/failure\.error instanceof FullSuiteUnprovenError && state\.attempt < FULL_SUITE_ATTEMPTS/);
