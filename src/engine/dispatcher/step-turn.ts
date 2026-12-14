@@ -78,11 +78,23 @@ export type FullSuiteShortfallResult = { reason: string; noRetry: boolean };
 
 /** vibesync-9lzk.74.1: the agent's first reply says the suite is still running / no final verdict yet. */
 function isInterimSuiteProgress(text: string): boolean {
-  if (parseBlockedOutcome(text) !== null) return false; // genuine blocker, not progress
+  const blocker = parseBlockedOutcome(text);
   const t = text.toLowerCase();
-  const mentionsRunning = /suite\s+(is\s+)?(still\s+)?running|still\s+running|running\s+\(one run only\)|no final verdict yet|suite[^\n]{0,80}in progress/.test(t);
+  const mentionsRunning = /suite\s+(is\s+)?(still\s+)?running|still\s+running|running\s+\(one run only\)|no final verdict yet|suite[^\n]{0,80}in progress|\bhas not exited\b|cannot report\b[^\n]{0,80}\bcounts?\b[^\n]{0,40}\byet\b/.test(t);
   const claimsDone = /step outcome\s*:\s*done\b|all gates passed|full suite[^\n]{0,60}passed/.test(t);
-  return mentionsRunning && !claimsDone;
+  if (!mentionsRunning || claimsDone) return false;
+  if (blocker === null) return true;
+  // Explicit in-flight-only BLOCKED marker (vibesync-9lzk.74.1): the agent used the blocked
+  // outcome line but the only reason is "suite still running / cannot report counts yet".
+  // Treat as interim progress so we wait for the same fresh report and take one bounded
+  // same-handle follow-up. Do NOT treat as interim when there is any actual failure signal
+  // (lint/typecheck failure, failed tests, nonzero exit) — mixed or genuine blockers must block.
+  // "failed counts" (in-flight reporting) must NOT count as an actual failure.
+  // Real failures: "N failed tests", "tests failed", "lint failed", "typecheck failed/errors",
+  // "failed suite/test/file", "exit code 1", "FAIL" marker, "failed to <compile/...>".
+  // Note: avoid matching "failed counts/results/numbers" (in-flight phrasing).
+  const hasActualFailure = /\blint\b[^\n]*\b(fail\w*|errors?)\b|\btype-?check\b[^\n]*\b(fail\w*|errors?)\b|\b[1-9]\d*\s+(tests?|suites?|files?)\s+failed\b|\b[1-9]\d*\s+failed\b|\btests?\s+failed\b|\bfailed\s+(suite|test|file)s?\b|\bexit code [1-9]\b|\bfailed to\s+(compile|build|load|run|start|parse|type-?check|lint)\b|\bFAIL\b/.test(text);
+  return !hasActualFailure;
 }
 
 /** Bounded follow-up prompt: read the existing fresh report; never rerun the suite. */
@@ -192,7 +204,12 @@ export class StepTurnRunner {
           if (!isInterimSuiteProgress(output.text)) {
             return null; // normal path: handleStepVerdict will evaluate evidence.
           }
-          const waited = await this.awaitFreshPassingFullSuite(args, attemptStartedAt, parseBlockedOutcome(output.text));
+          // isInterimSuiteProgress is true here: either no blocker, or an in-flight-only marker.
+          // Do NOT pass the in-flight marker as a "pre-suite local block" — that would skip the
+          // bounded wait. Genuine/mixed blockers never reach this branch (isInterimSuiteProgress=false).
+          const blocker = parseBlockedOutcome(output.text);
+          const localBlocked = (blocker !== null && isInterimSuiteProgress(output.text)) ? null : blocker;
+          const waited = await this.awaitFreshPassingFullSuite(args, attemptStartedAt, localBlocked);
           fullSuite = waited.shortfall;
           if (waited.shortfall !== null) return null; // timeout/cancel/failing/incomplete/missing: let verdict path block/retry.
           return finalVerdictFollowUpPrompt(args.input.motivatingBeadId);

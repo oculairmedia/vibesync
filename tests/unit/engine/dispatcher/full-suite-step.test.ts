@@ -637,4 +637,194 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
     const trace = await stepTrace(store, thrown);
     expect(trace).toMatch(/interim progress again|no CI was read/);
   });
+
+  it('treats an explicit in-flight-only BLOCKED marker as interim progress (same handle, one follow-up, no pre-suite block) (vibesync-9lzk.74.1)', async () => {
+    let ciCalls = 0;
+    let reads = 0;
+    const store = new InMemoryDoltClient();
+    // Exact reported shape: real coder text ending with STEP OUTCOME: BLOCKED but the only reason is suite still running.
+    const inFlightBlocked = 'Full suite (bash_440, single run) is still running in this step and has not exited; cannot report its JSON success/failed counts yet without starting a second run.\nSTEP OUTCOME: BLOCKED - full suite (bash_440, single run) is still running in this step and has not exited; cannot report its JSON success/failed counts yet without starting a second run.';
+
+    let observeCount = 0;
+    const recorder = { starts: [] as unknown[], prompts: [] as { handle: unknown; content: unknown }[], stops: [] as unknown[], nudges: [] as unknown[] };
+    const provider = {
+      kind: 'fake', recorder,
+      async start(_spec: unknown) { const h = { id: `fake:tester-${recorder.starts.length + 1}`, providerKind: 'fake' }; recorder.starts.push(_spec); return h; },
+      async stop(h: unknown) { recorder.stops.push(h); },
+      async prompt(h: unknown, content: unknown) { recorder.prompts.push({ handle: h, content }); return { taskId: `fake:task-${recorder.prompts.length}` }; },
+      async nudge(h: unknown) { recorder.nudges.push(h); },
+      observe() {
+        observeCount += 1;
+        const n = observeCount;
+        return (async function* () {
+          const ts = new Date().toISOString();
+          yield { kind: 'started', ts } as SessionEvent;
+          if (n === 1) {
+            yield { kind: 'message-delta', ts, text: inFlightBlocked } as SessionEvent;
+          } else {
+            yield { kind: 'message-delta', ts, text: 'Read the existing report: success true, 0 failed tests, 0 failed suites. No remaining local failures.\nPR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE' } as SessionEvent;
+          }
+          yield { kind: 'turn-done', ts } as SessionEvent;
+        })();
+      },
+    };
+
+    const judgedReplies: string[] = [];
+    const judge: StepReplyJudge = {
+      async judge({ reply }) {
+        judgedReplies.push(reply);
+        // If the in-flight blocked text were (wrongly) judged, it would score as pending/unverified like the old interim case.
+        if (reply.includes('still running in this step')) {
+          return { answers: { asks_change: 0.33, blocks_only_on_pending_ci: 0.97, reports_all_gates_passed: 0.01, reports_unverified_local_check: 0.84 }, model: 'fake', inputTokens: 1 };
+        }
+        return { answers: { asks_change: 0.02, blocks_only_on_pending_ci: 0.01, reports_all_gates_passed: 0.97, reports_unverified_local_check: 0.03 }, model: 'fake', inputTokens: 1 };
+      },
+    };
+
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider: provider as unknown as ReturnType<typeof newFakeProvider>, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: judge,
+      projectBindings: (() => ({ workBeads: null, deliveryVerifier: null, shippedWorkProbe: null, prChecks: { names: ['test (20.x)'], reader: { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } }, pollMs: 10, maxWaitMs: 50 }, repository: async () => 'oculairmedia/vibesync' })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: {
+        async readReport() { reads += 1; return reads < 3 ? null : freshPass(); },
+        async listTestFiles() { return FILES; },
+      },
+    });
+
+    const result = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' });
+
+    expect(recorder.starts.length, 'one provider start (same session retained)').toBe(1);
+    expect(recorder.prompts.length, 'two prompts on same handle (initial + one final-verdict follow-up)').toBe(2);
+    expect((recorder.prompts[0].handle as { id: string }).id).toBe((recorder.prompts[1].handle as { id: string }).id);
+    const followUpText = (recorder.prompts[1].content as Array<{ text?: string }>).map((c) => c.text ?? '').join(' ');
+    expect(followUpText.toLowerCase()).toMatch(/do not (re-?run|run).*(suite|tests)|never (re-?run|run)/);
+    expect(judgedReplies.length).toBe(1);
+    expect(judgedReplies[0]).toContain('STEP OUTCOME: DONE');
+    expect(judgedReplies[0]).not.toContain('still running in this step');
+    expect(result.outputs['tester']).toContain('STEP OUTCOME: DONE');
+    expect(ciCalls, 'CI read after green local evidence').toBeGreaterThan(0);
+  });
+
+  it('does NOT treat an in-flight marker with a real lint failure as interim progress (mixed blocker blocks, no follow-up, no CI) (vibesync-9lzk.74.1)', async () => {
+    let ciCalls = 0;
+    let reads = 0;
+    const store = new InMemoryDoltClient();
+    const mixed = 'Lint failed: 2 errors in src/foo.ts. Also full suite is still running and has not exited; cannot report its JSON success/failed counts yet.\nSTEP OUTCOME: BLOCKED - lint failed (2 errors) and full suite still running, cannot report counts yet.';
+    const recorder = { starts: [] as unknown[], prompts: [] as { handle: unknown; content: unknown }[], stops: [] as unknown[], nudges: [] as unknown[] };
+    const provider = {
+      kind: 'fake', recorder,
+      async start(_spec: unknown) { const h = { id: `fake:tester-${recorder.starts.length + 1}`, providerKind: 'fake' }; recorder.starts.push(_spec); return h; },
+      async stop(h: unknown) { recorder.stops.push(h); },
+      async prompt(h: unknown, content: unknown) { recorder.prompts.push({ handle: h, content }); return { taskId: `fake:task-${recorder.prompts.length}` }; },
+      async nudge(h: unknown) { recorder.nudges.push(h); },
+      observe() {
+        return (async function* () {
+          const ts = new Date().toISOString();
+          yield { kind: 'started', ts } as SessionEvent;
+          yield { kind: 'message-delta', ts, text: mixed } as SessionEvent;
+          yield { kind: 'turn-done', ts } as SessionEvent;
+        })();
+      },
+    };
+    const judgedReplies: string[] = [];
+    const judge: StepReplyJudge = {
+      async judge({ reply }) { judgedReplies.push(reply); return { answers: { asks_change: 0.9, blocks_only_on_pending_ci: 0.01, reports_all_gates_passed: 0.01, reports_unverified_local_check: 0.1 }, model: 'fake', inputTokens: 1 }; },
+    };
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider: provider as unknown as ReturnType<typeof newFakeProvider>, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: judge,
+      projectBindings: (() => ({ workBeads: null, deliveryVerifier: null, shippedWorkProbe: null, prChecks: { names: ['test (20.x)'], reader: { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } }, pollMs: 10, maxWaitMs: 50 }, repository: async () => 'oculairmedia/vibesync' })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { reads += 1; return null; }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(recorder.prompts.length, 'no follow-up on genuine/mixed blocker').toBe(1);
+    expect(judgedReplies.length, 'mixed blocker judged as its own verdict path, not interim').toBe(0); // blocked by verdict path before judge
+    expect(ciCalls, 'no CI on mixed local failure').toBe(0);
+    expect(reads, 'no bounded wait when agent reported a real local failure').toBe(1);
+    const trace = await stepTrace(store, thrown);
+    expect(trace.toLowerCase()).toMatch(/lint|block/);
+  });
+
+  it('times out waiting for a fresh report after in-flight marker (no CI, no extra suite, bounded) (vibesync-9lzk.74.1)', async () => {
+    let ciCalls = 0;
+    let reads = 0;
+    const store = new InMemoryDoltClient();
+    const inFlightBlocked = 'Full suite is still running and has not exited; cannot report its JSON success/failed counts yet.\nSTEP OUTCOME: BLOCKED - full suite still running, cannot report counts yet.';
+    const recorder = { starts: [] as unknown[], prompts: [] as { handle: unknown; content: unknown }[], stops: [] as unknown[], nudges: [] as unknown[] };
+    const provider = {
+      kind: 'fake', recorder,
+      async start(_spec: unknown) { const h = { id: `fake:tester-${recorder.starts.length + 1}`, providerKind: 'fake' }; recorder.starts.push(_spec); return h; },
+      async stop(h: unknown) { recorder.stops.push(h); },
+      async prompt(h: unknown, content: unknown) { recorder.prompts.push({ handle: h, content }); return { taskId: `fake:task-${recorder.prompts.length}` }; },
+      async nudge(h: unknown) { recorder.nudges.push(h); },
+      observe() {
+        return (async function* () {
+          const ts = new Date().toISOString();
+          yield { kind: 'started', ts } as SessionEvent;
+          yield { kind: 'message-delta', ts, text: inFlightBlocked } as SessionEvent;
+          yield { kind: 'turn-done', ts } as SessionEvent;
+        })();
+      },
+    };
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider: provider as unknown as ReturnType<typeof newFakeProvider>, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge,
+      projectBindings: (() => ({ workBeads: null, deliveryVerifier: null, shippedWorkProbe: null, prChecks: { names: ['test (20.x)'], reader: { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } }, pollMs: 10, maxWaitMs: 50 }, repository: async () => 'oculairmedia/vibesync' })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 60,
+      fullSuiteEvidence: { async readReport() { reads += 1; return null; }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(recorder.starts.length, 'no extra suite / no redispatch').toBe(1);
+    expect(recorder.prompts.length, 'no follow-up when report never became fresh').toBe(1);
+    expect(ciCalls, 'no CI on timeout').toBe(0);
+    expect(reads, 'polled until bounded timeout').toBeGreaterThan(1);
+    const trace = await stepTrace(store, thrown);
+    expect(trace).toMatch(/no fresh test report|no fresh report/i);
+    expect(trace).toMatch(/no CI was read/);
+  });
+
+  it('repeated in-flight marker on follow-up blocks with one follow-up only (no CI) (vibesync-9lzk.74.1)', async () => {
+    let ciCalls = 0;
+    let reads = 0;
+    const store = new InMemoryDoltClient();
+    const inFlightBlocked = 'Suite still running, has not exited; cannot report counts yet.\nSTEP OUTCOME: BLOCKED - full suite still running, cannot report counts yet.';
+    const recorder = { starts: [] as unknown[], prompts: [] as { handle: unknown; content: unknown }[], stops: [] as unknown[], nudges: [] as unknown[] };
+    const provider = {
+      kind: 'fake', recorder,
+      async start(_spec: unknown) { const h = { id: `fake:tester-${recorder.starts.length + 1}`, providerKind: 'fake' }; recorder.starts.push(_spec); return h; },
+      async stop(h: unknown) { recorder.stops.push(h); },
+      async prompt(h: unknown, content: unknown) { recorder.prompts.push({ handle: h, content }); return { taskId: `fake:task-${recorder.prompts.length}` }; },
+      async nudge(h: unknown) { recorder.nudges.push(h); },
+      observe() {
+        return (async function* () {
+          const ts = new Date().toISOString();
+          yield { kind: 'started', ts } as SessionEvent;
+          yield { kind: 'message-delta', ts, text: inFlightBlocked } as SessionEvent; // same on both observes
+          yield { kind: 'turn-done', ts } as SessionEvent;
+        })();
+      },
+    };
+    const judgedReplies: string[] = [];
+    const judge: StepReplyJudge = {
+      async judge({ reply }) { judgedReplies.push(reply); return { answers: { asks_change: 0.33, blocks_only_on_pending_ci: 0.97, reports_all_gates_passed: 0.01, reports_unverified_local_check: 0.84 }, model: 'fake', inputTokens: 1 }; },
+    };
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider: provider as unknown as ReturnType<typeof newFakeProvider>, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: judge,
+      projectBindings: (() => ({ workBeads: null, deliveryVerifier: null, shippedWorkProbe: null, prChecks: { names: ['test (20.x)'], reader: { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } }, pollMs: 10, maxWaitMs: 50 }, repository: async () => 'oculairmedia/vibesync' })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { reads += 1; return reads < 3 ? null : freshPass(); }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    expect(recorder.prompts.length, 'one follow-up only (2 prompts total)').toBe(2);
+    expect(judgedReplies.length, 'interim never judged').toBe(0);
+    expect(ciCalls, 'no CI on repeated interim').toBe(0);
+    const trace = await stepTrace(store, thrown);
+    expect(trace).toMatch(/interim progress again|no CI was read/);
+  });
 });
