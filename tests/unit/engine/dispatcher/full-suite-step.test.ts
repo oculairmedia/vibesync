@@ -44,7 +44,7 @@ const coderOnly = (requiresFullSuite: boolean): Formula => ({
 
 const entry = (file: string, tests: Array<{ status: string; fullName?: string }>) => ({ name: `/work/${file}`, status: 'passed', assertionResults: tests });
 /** A report written "now": during the step. */
-const reportOf = (files: Array<ReturnType<typeof entry>>, failed = 0): (() => VitestReport) => () => ({ startTime: Date.now(), numFailedTests: failed, testResults: files });
+const reportOf = (files: Array<ReturnType<typeof entry>>, failed = 0): (() => VitestReport) => () => ({ startTime: Date.now(), success: failed === 0, numFailedTests: failed, testResults: files });
 
 function harness(report: () => VitestReport | null, requiresFullSuite = true, opts: { readThrows?: boolean; pollMs?: number; maxWaitMs?: number } = {}) {
   const store = new InMemoryDoltClient();
@@ -310,6 +310,35 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
     expect(await stepTrace(store, thrown)).toContain('tests/unit/config.test.ts: config schema requires the new field');
     expect(ciCalls, 'CI must not be read when local suite failed').toBe(0);
     expect(provider.recorder.prompts.length, 'one agent dispatch only (real failure must not trigger a retry/suite re-run)').toBe(1);
+  });
+
+  it('blocks (no retry, no CI) on a fresh failed report that is also incomplete (missing files)', async () => {
+    let ciCalls = 0;
+    const store = new InMemoryDoltClient();
+    const provider = newFakeProvider({ kind: 'fake', script: () => reply('PR: https://github.com/oculairmedia/vibesync/pull/99\nSTEP OUTCOME: DONE') });
+    const reader = { async read() { ciCalls += 1; return { 'test (20.x)': 'pass' }; } };
+    const projectBindings = (() => ({
+      workBeads: null, deliveryVerifier: null, shippedWorkProbe: null,
+      prChecks: { names: ['test (20.x)'], reader, pollMs: 10, maxWaitMs: 50 },
+      repository: async () => 'oculairmedia/vibesync',
+    })) as unknown as import('../../../../src/engine/dispatcher/project-binding-types.js').ProjectBindingResolver;
+    // Fresh report shows a real failure BUT is missing test files (incomplete). Must NOT retry/start a second suite.
+    const failedAndIncomplete = () => reportOf([
+      entry('tests/unit/a.test.ts', [{ status: 'failed', fullName: 'a breaks' }]),
+    ], 1)();
+    const dispatcher = newDriven(store, {
+      idPrefix: 'mol', provider, walker: new MoleculeWalker(store), eventBus: new EventBus({ noPersist: true }),
+      stepJudge: cleanJudge, projectBindings,
+      fullSuitePollMs: 10, fullSuiteMaxWaitMs: 5_000,
+      fullSuiteEvidence: { async readReport() { return failedAndIncomplete(); }, async listTestFiles() { return FILES; } },
+    });
+    const thrown = await dispatcher.run({ formula: testerFormula(true), pack: pack(), input: 'go', motivatingBeadId: BEAD, workdir: '/work' }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(FormulaDispatchError);
+    const trace = await stepTrace(store, thrown);
+    // Diagnostic may name the failure or the incompleteness; the critical property is: no retry, no CI.
+    expect(trace).toMatch(/(has failures|failing test|not in the report|did not load|full suite not)/);
+    expect(ciCalls, 'CI must not be read when local suite failed').toBe(0);
+    expect(provider.recorder.prompts.length, 'one agent dispatch only (failed report must not trigger a retry/second suite even if incomplete)').toBe(1);
   });
 
   it('times out when no fresh report appears, with diagnostics and zero CI reads', async () => {

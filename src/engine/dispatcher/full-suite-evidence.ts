@@ -70,7 +70,7 @@ export function fullSuiteShortfall(input: FullSuiteEvidenceInput): string | null
   }
   if ((report.numFailedTests ?? 0) > 0) return `the full suite has ${report.numFailedTests} failing test(s)`;
   if ((report.numFailedTestSuites ?? 0) > 0) return `the full suite has ${report.numFailedTestSuites} failed suite(s)`;
-  if (report.success === false) return 'the full suite did not succeed (report.success is false)';
+  if (report.success !== true) return 'the full suite did not succeed (report.success is not true)';
   // A report where nothing passed (every test skipped, by a filter or a config) proves nothing (CodeRabbit). A mix of
   // passed and skipped stays valid: opt-in suites skip their tests.
   if (!files.some((f) => (f.assertionResults ?? []).some((a) => a.status === 'passed'))) return 'full suite not proven: no test passed (every test was skipped)';

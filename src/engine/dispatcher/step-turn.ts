@@ -351,9 +351,13 @@ export class StepTurnRunner {
       if (reason === null) return null;
       // A fresh report that evidences a real suite failure (failing tests/suites or success:false) blocks without
       // retry: the suite ran and failed, so dispatching another agent to "run the suite" would start a second suite.
-      // An incomplete report (missing files / not-run / did not load / no test passed) keeps the bounded retry path so
-      // the agent can produce a complete full-suite report.
-      const noRetry = /^(the full suite has failures:|the full suite has \d+ failing test|the full suite has \d+ failed suite|the full suite did not succeed\b)/.test(reason);
+      // An incomplete report (missing files / did not load / no test passed) keeps the bounded retry path so the agent
+      // can produce a complete full-suite report. Classification is based on the report itself (not only the reason
+      // string) so a failed report that is also incomplete (e.g. missing files) never triggers a retry/second suite.
+      const files = report.testResults ?? [];
+      const hasTestFailure = files.some((f) => (f.assertionResults ?? []).some((a) => a.status === 'failed'));
+      const hasSuiteFailure = files.some((f) => f.status === 'failed' && !(f.assertionResults ?? []).some((a) => a.status === 'failed'));
+      const noRetry = hasTestFailure || hasSuiteFailure || (report.numFailedTests ?? 0) > 0 || (report.numFailedTestSuites ?? 0) > 0 || report.success === false;
       return { reason, noRetry };
     } catch (error) {
       return { reason: `full suite not proven: the evidence could not be read (${stringifyError(error)})`, noRetry: false };
