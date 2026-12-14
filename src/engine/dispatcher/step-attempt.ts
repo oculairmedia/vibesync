@@ -37,7 +37,23 @@ export class StepAttemptRunner {
       // could not stop this session. Ask before observing: the observe loop only checks between events, and a silent
       // agent sends none (third outside review of PR #188).
       if (args.cancelled?.()) return NOT_STARTED;
-      const observed = await this.observeStepAttempt(args, handle, promptResult.taskId, traceConversationId);
+      let observed = await this.observeStepAttempt(args, handle, promptResult.taskId, traceConversationId);
+      // vibesync-9lzk.74.1: a full-suite step may end its turn with interim progress while the suite still runs.
+      // Keep the SAME session alive so the dispatcher can wait for fresh evidence and then ask once for a final
+      // verdict on that handle. The follow-up is bounded (one), and the session is always stopped in finally.
+      if (!args.cancelled?.() && args.followUp) {
+        const followUp = await args.followUp({ output: observed, handle, ...(args.cancelled ? { cancelled: args.cancelled } : {}) });
+        if (followUp !== null && !args.cancelled?.()) {
+          const followUpPrompt = await args.provider.prompt(handle, [{ type: 'text', text: followUp }]);
+          if (!args.cancelled?.()) {
+            const followUpConversationId = followUpPrompt.conversationId ?? traceConversationId;
+            await this.recordStepAttemptTask(args, handle, followUpPrompt.taskId, followUpConversationId);
+            if (!args.cancelled?.()) {
+              observed = await this.observeStepAttempt(args, handle, followUpPrompt.taskId, followUpConversationId);
+            }
+          }
+        }
+      }
       return { text: observed.text, eventCount: observed.eventCount };
     } finally {
       if (handle) await this.stopBounded(args, handle);

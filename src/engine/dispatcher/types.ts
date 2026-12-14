@@ -2,7 +2,7 @@ import type { Formula } from '../formula/index.js';
 import type { StepSpec } from '../molecule/index.js';
 import type { BeadRow } from '../store/index.js';
 import type { Pack, RoleConfig } from '../packs/index.js';
-import type { RuntimeProvider } from '../runtime/index.js';
+import type { RuntimeProvider, SessionHandle } from '../runtime/index.js';
 import type { PrChecksReader } from '../verdict/index.js';
 import type { FailureKind, FailureSignal, ResolvedRetryPolicy, RetryState } from '../retry/index.js';
 export interface PrChecksOptions {
@@ -259,4 +259,10 @@ export type StepAttemptArgs = {
   /** True once the run is cancelled: the attempt then writes nothing more on the step (outside review of PR #188). */
   readonly cancelled?: () => boolean;
   readonly cancelSignal?: AbortSignal;
+  /**
+   * vibesync-9lzk.74.1: after the first turn, optionally request one bounded follow-up on the SAME live session
+   * (same handle) before it is stopped. Return the follow-up prompt, or null to keep the first reply.
+   * The runner stops the session after the follow-up's turn (or after this returns null).
+   */
+  readonly followUp?: (args: { readonly output: StepAttemptOutput; readonly handle: SessionHandle; readonly cancelled?: () => boolean }) => Promise<string | null>;
 };

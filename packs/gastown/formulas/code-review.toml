@@ -20,5 +20,7 @@ turn_timeout_ms = 1200000  # 20 minutes
 [[formula.code-review.steps]]
 role = "tester"
 prompt_template = "prompts/tester-system.md"
+# vibesync-9lzk.74.1: the engine checks fresh local full-suite evidence before reading CI or accepting completion.
+requires_full_suite = true
 depends_on = "coder"
 wait_for = "completion"

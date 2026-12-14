@@ -60,23 +60,79 @@ describe('a role prompt does not contradict a gate the engine enforces on its st
     ['rerun after the last change, including a commit hook', /hook/i],
     ['a stopping rule that reports the exact diagnostics', /exact (?:diagnostics|output|failure)/i],
     ['a filtered run is not the report', /Read its numbers when it exits:[^\n]*A filtered run \(a file, or `-t`\) is a debugging aid, never the report/],
+    ['count nonzero exits with all tests passing as failure', /treat a run that exits non-zero with every test passing \(vitest "unhandled errors"\) as a failure too/],
+  ];
+  // Coder-only: the coder may update an existing test whose premise the bead removed (and must disclose it). The tester
+  // must NOT modify/rewrite tests to make them pass (vibesync-9lzk.74.1): it reports failures with diagnostics instead.
+  const CODER_ONLY_SAFEGUARDS: Array<[string, RegExp]> = [
     ['update an existing test whose premise the change invalidates', /If an existing test fails because of the change and was built on the behaviour the bead removes, update that test in the same PR: change its setup or harness only/],
     ['preserve assertions except when the bead changes asserted behaviour', /do not remove, weaken or reorder an assertion unless the bead itself changes the asserted behaviour/],
     ['disclose each changed test and its reason in the PR body', /list each changed test in the PR body with one line saying why its premise no longer holds/],
-    ['count nonzero exits with all tests passing as failure', /treat a run that exits non-zero with every test passing \(vitest "unhandled errors"\) as a failure too/],
   ];
   it('premise safeguards cannot be satisfied by unrelated prose', () => {
-    for (const [, re] of SAFEGUARDS.slice(-4)) {
-      expect('Tests pass. Update the PR body. Do not remove files. Unhandled errors are logged.').not.toMatch(re);
+    expect('Tests pass. Unhandled errors are logged.').not.toMatch(SAFEGUARDS[SAFEGUARDS.length - 1]![1]);
+    for (const [, re] of CODER_ONLY_SAFEGUARDS) {
+      expect('Tests pass. Update the PR body. Do not remove files.').not.toMatch(re);
     }
   });
   const safeguardCases = sources.flatMap((src) => SAFEGUARDS.map(([what, re]) => ({ ...src, what, re })));
   it.each(safeguardCases)('the $role $kind carries the safeguard: $what', ({ text, re }) => {
     expect(text()).toMatch(re);
   });
+  const coderOnlyCases = sources.filter((src) => src.role === 'coder').flatMap((src) => CODER_ONLY_SAFEGUARDS.map(([what, re]) => ({ ...src, what, re })));
+  it.each(coderOnlyCases)('the coder $kind carries the safeguard: $what', ({ text, re }) => {
+    expect(text()).toMatch(re);
+  });
+  it('the tester sources do not tell the tester to update tests to make them pass (engine-enforced handoff; vibesync-9lzk.74.1)', () => {
+    for (const role of ['tester'] as const) {
+      for (const { kind, text } of sources.filter((s) => s.role === role)) {
+        const t = text();
+        for (const [what, re] of CODER_ONLY_SAFEGUARDS) expect(t, `${role} ${kind} must not carry coder-only safeguard: ${what}`).not.toMatch(re);
+      }
+    }
+  });
   it('no coder source offers the suite as optional or in the background', () => {
     for (const { text } of sources) expect(text()).not.toMatch(/optionally|or in the background|or background|\bmay run the full/i);
   });
+
+  // vibesync-9lzk.74.1: the "sends the work back if it is missing, old or incomplete" promise was misleading. Dispatcher
+  // truth (step-turn.ts fullSuiteShortfall): waits boundedly for a fresh report written during this step (same suite, no
+  // second run); missing/stale after the bound blocks without retry; a pre-suite local block with no fresh report stops
+  // immediately without retry and no CI read; only a fresh but incomplete report with success===true and no recorded
+  // failures keeps the bounded retry path. Evidence read/parse errors are non-retryable diagnostics; missing evidence-reader
+  // configuration or work-bead/workdir wiring is retryable (noRetry false) — do not lump them together.
+  const EVIDENCE_SEMANTICS: Array<[string, RegExp]> = [
+    ['waits boundedly for a fresh report from the same suite (no second suite)', /waits? boundedly[^\n]{0,160}fresh[^\n]{0,80}report[^\n]{0,160}(?:same|no (?:second|another) (?:suite|run))/i],
+    ['missing/stale evidence after the wait blocks without retry', /(?:missing|stale|old)[^\n]{0,120}(?:after[^\n]{0,60}wait|within[^\n]{0,40}bound|no fresh report)[^\n]{0,160}blocks? without retry|(?:missing|stale|old)[^\n]{0,160}without retry/i],
+    ['pre-suite local block stops immediately without retry and no CI read', /pre-suite[^\n]{0,100}(?:local )?block[^\n]{0,160}(?:stops? immediately|immediately)[^\n]{0,160}without retry[^\n]{0,120}(?:no CI|CI (?:was )?not read)/i],
+    ['only fresh incomplete report with success true and no failures retains bounded retry', /only[^\n]{0,140}fresh[^\n]{0,120}incomplete[^\n]{0,180}success\s*===?\s*true[^\n]{0,140}no (?:recorded )?(?:failures|failed tests|failed suites)[^\n]{0,140}(?:retries?|retry|bounded retry)/i],
+    ['read/parse errors non-retryable; missing reader/wiring retryable', /read\/parse errors? (?:are )?non-retryable[^\n]{0,220}missing[^\n]{0,180}(?:evidence[- ]?reader|reader|configuration)[^\n]{0,180}(?:work-?bead|workdir|wiring)[^\n]{0,120}retryable/i],
+  ];
+  const MISLEADING_RETRY_PROMISE = /sends the work back if it is missing, old or incomplete/i;
+  const MISCLASSIFIED_NON_RETRYABLE = /evidence-read errors? or missing wiring are non-retryable/i;
+  const testerSources = sources.filter((s) => s.role === 'tester');
+  it('covers both tester sources for the evidence-retry regression (not vacuous)', () => {
+    expect(testerSources.map((s) => s.kind).sort()).toEqual(['persona file', 'step prompt']);
+  });
+  it.each(testerSources.flatMap((src) => EVIDENCE_SEMANTICS.map(([what, re]) => ({ ...src, what, re }))))(
+    'the tester $kind states the evidence handoff accurately: $what (vibesync-9lzk.74.1)',
+    ({ text, re }) => {
+      expect(text()).toMatch(re);
+    },
+  );
+  it.each(testerSources)(
+    'the tester $kind does not promise a retry for missing/stale/incomplete evidence as one lump (vibesync-9lzk.74.1)',
+    ({ text }) => {
+      expect(text()).not.toMatch(MISLEADING_RETRY_PROMISE);
+    },
+  );
+
+  it.each(testerSources)(
+    'the tester $kind does not misclassify missing reader/wiring as non-retryable (vibesync-9lzk.74.1)',
+    ({ text }) => {
+      expect(text()).not.toMatch(MISCLASSIFIED_NON_RETRYABLE);
+    },
+  );
 
   it('the formula steps that tell their role to run the suite also require it (the engine check must not be dropped by someone who thinks the coder does it now)', () => {
     for (const role of new Set(required.map((r) => r.role))) {

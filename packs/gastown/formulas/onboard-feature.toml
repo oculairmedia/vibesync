@@ -31,5 +31,7 @@ max_rounds = 3
 [[formula.onboard-feature.steps]]
 role = "tester"
 prompt_template = "prompts/tester-system.md"
+# vibesync-9lzk.74.1: the engine checks fresh local full-suite evidence before reading CI or accepting completion.
+requires_full_suite = true
 depends_on = "reviewer"
 wait_for = "completion"

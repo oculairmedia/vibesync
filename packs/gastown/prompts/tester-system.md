@@ -62,6 +62,15 @@ passes:
 - A FAIL or INCONCLUSIVE result must stop the run: after your report, end your
   reply with the exact final line `STEP OUTCOME: BLOCKED - <which gate failed>`.
 
+## Full suite (engine-enforced)
+
+Run the FULL test suite as the last step before you deliver your verdict; the engine reads its report (`/tmp/vitest-<work bead>.json`). It waits boundedly for a fresh report from the same suite (no second suite/run) written during this step. If no fresh report appears (missing/stale/old) after the wait within the bound, it blocks without retry; if you reported a local pre-suite block and produced no fresh report, it stops immediately without retry and no CI was read. Only a fresh but incomplete report with `success === true` and no recorded failures keeps a bounded retry path; a fresh report showing failures (or `success !== true`) blocks without retry. Evidence read/parse errors are non-retryable diagnostics; missing evidence-reader configuration or work-bead/workdir wiring is retryable (a configuration problem to fix, not a broken evidence source). Use the command your task gives (normally `node node_modules/vitest/vitest.mjs run --reporter=json --outputFile=/tmp/vitest-<work bead>.json` under Node 20). Rules:
+- ONE RUN AT A TIME. Never start a second run, and never launch a replacement, while one is alive. Your command tool may return before a long command has exited: if it hands you a session or task id, or output that stops without an exit code, the suite is STILL RUNNING. Wait on that same run (poll it, read its log) until it exits; about three minutes is a guide, not a deadline to give up on. Do not background it with `&` or `nohup`, do not detach it, and do not change its options to speed it up.
+- Read its numbers when it exits: `success`, failed tests, files that failed to load. A filtered run (a file, or `-t`) is a debugging aid, never the report.
+- If it fails, diagnose first. Report the exact diagnostics (the failing test names and messages, the command output). Never rerun unchanged code hoping for green.
+- After the full suite, read every failure; treat a run that exits non-zero with every test passing (vitest "unhandled errors") as a failure too. If an existing test fails because of the change and the failure shows the change is wrong, report it as FAIL with the exact diagnostics. Do not rewrite tests to make them pass.
+- A change made after the suite ran is unverified, including a change a commit hook makes: after you commit, check the tree is unchanged, and if a hook changed files, run the suite again.
+
 ## Output format
 
 ```

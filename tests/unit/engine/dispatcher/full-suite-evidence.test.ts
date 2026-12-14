@@ -10,6 +10,7 @@ const root = '/work/repo/';
 const entry = (file: string, tests: Array<{ status: string; fullName?: string }>) => ({ name: root + file, status: 'passed', assertionResults: tests });
 const full = (over: Partial<VitestReport> = {}): VitestReport => ({
   startTime: STARTED.getTime() + 1000,
+  success: true,
   numFailedTests: 0,
   testResults: [
     entry('tests/unit/a.test.ts', [{ status: 'passed' }]),
@@ -79,6 +80,12 @@ describe('fullSuiteShortfall (vibesync-6zos.7)', () => {
   it('a report where every test was skipped proves nothing: at least one test must pass (CodeRabbit)', () => {
     const allSkipped = full({ testResults: FILES.map((f) => entry(f, [{ status: 'skipped' }])) });
     expect(fullSuiteShortfall({ report: allSkipped, stepStartedAt: STARTED, testFiles: FILES, workdir: '/work/repo' })).toMatch(/no test passed/);
+  });
+
+  it('a report missing the success field is not accepted (success must be true)', () => {
+    const noSuccess = full();
+    delete (noSuccess as { success?: boolean }).success;
+    expect(fullSuiteShortfall({ report: noSuccess, stepStartedAt: STARTED, testFiles: FILES, workdir: '/work/repo' })).toMatch(/success is not true/);
   });
 });
 
