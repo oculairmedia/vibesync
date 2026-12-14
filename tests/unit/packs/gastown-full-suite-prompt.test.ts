@@ -99,14 +99,17 @@ describe('a role prompt does not contradict a gate the engine enforces on its st
   // truth (step-turn.ts fullSuiteShortfall): waits boundedly for a fresh report written during this step (same suite, no
   // second run); missing/stale after the bound blocks without retry; a pre-suite local block with no fresh report stops
   // immediately without retry and no CI read; only a fresh but incomplete report with success===true and no recorded
-  // failures keeps the bounded retry path. Evidence-read errors / missing wiring are non-retryable diagnostics.
+  // failures keeps the bounded retry path. Evidence read/parse errors are non-retryable diagnostics; missing evidence-reader
+  // configuration or work-bead/workdir wiring is retryable (noRetry false) — do not lump them together.
   const EVIDENCE_SEMANTICS: Array<[string, RegExp]> = [
     ['waits boundedly for a fresh report from the same suite (no second suite)', /waits? boundedly[^\n]{0,160}fresh[^\n]{0,80}report[^\n]{0,160}(?:same|no (?:second|another) (?:suite|run))/i],
     ['missing/stale evidence after the wait blocks without retry', /(?:missing|stale|old)[^\n]{0,120}(?:after[^\n]{0,60}wait|within[^\n]{0,40}bound|no fresh report)[^\n]{0,160}blocks? without retry|(?:missing|stale|old)[^\n]{0,160}without retry/i],
     ['pre-suite local block stops immediately without retry and no CI read', /pre-suite[^\n]{0,100}(?:local )?block[^\n]{0,160}(?:stops? immediately|immediately)[^\n]{0,160}without retry[^\n]{0,120}(?:no CI|CI (?:was )?not read)/i],
     ['only fresh incomplete report with success true and no failures retains bounded retry', /only[^\n]{0,140}fresh[^\n]{0,120}incomplete[^\n]{0,180}success\s*===?\s*true[^\n]{0,140}no (?:recorded )?(?:failures|failed tests|failed suites)[^\n]{0,140}(?:retries?|retry|bounded retry)/i],
+    ['read/parse errors non-retryable; missing reader/wiring retryable', /read\/parse errors? (?:are )?non-retryable[^\n]{0,220}missing[^\n]{0,180}(?:evidence[- ]?reader|reader|configuration)[^\n]{0,180}(?:work-?bead|workdir|wiring)[^\n]{0,120}retryable/i],
   ];
   const MISLEADING_RETRY_PROMISE = /sends the work back if it is missing, old or incomplete/i;
+  const MISCLASSIFIED_NON_RETRYABLE = /evidence-read errors? or missing wiring are non-retryable/i;
   const testerSources = sources.filter((s) => s.role === 'tester');
   it('covers both tester sources for the evidence-retry regression (not vacuous)', () => {
     expect(testerSources.map((s) => s.kind).sort()).toEqual(['persona file', 'step prompt']);
@@ -121,6 +124,13 @@ describe('a role prompt does not contradict a gate the engine enforces on its st
     'the tester $kind does not promise a retry for missing/stale/incomplete evidence as one lump (vibesync-9lzk.74.1)',
     ({ text }) => {
       expect(text()).not.toMatch(MISLEADING_RETRY_PROMISE);
+    },
+  );
+
+  it.each(testerSources)(
+    'the tester $kind does not misclassify missing reader/wiring as non-retryable (vibesync-9lzk.74.1)',
+    ({ text }) => {
+      expect(text()).not.toMatch(MISCLASSIFIED_NON_RETRYABLE);
     },
   );
 
