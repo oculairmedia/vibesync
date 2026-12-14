@@ -601,7 +601,6 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
     let ciCalls = 0;
     let reads = 0;
     const store = new InMemoryDoltClient();
-    let observeCount = 0;
     const recorder = { starts: [] as unknown[], prompts: [] as { handle: unknown; content: unknown }[], stops: [] as unknown[], nudges: [] as unknown[] };
     const provider = {
       kind: 'fake', recorder,
@@ -610,7 +609,6 @@ describe('tester handoff requires fresh local evidence before CI (vibesync-9lzk.
       async prompt(h: unknown, content: unknown) { recorder.prompts.push({ handle: h, content }); return { taskId: `fake:task-${recorder.prompts.length}` }; },
       async nudge(h: unknown) { recorder.nudges.push(h); },
       observe() {
-        observeCount += 1;
         return (async function* () {
           const ts = new Date().toISOString();
           yield { kind: 'started', ts } as SessionEvent;
